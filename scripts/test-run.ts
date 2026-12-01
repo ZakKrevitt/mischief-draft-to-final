@@ -1,10 +1,12 @@
 /**
  * The draft half of the demo, on a sample image:
  *
- *   npm run test-run -- --yes                       first image in samples/, every prompt in samples/<name>.txt, 2 takes each
+ *   npm run test-run -- --yes                       first image in samples/, the prompt in samples/<name>.txt, 2 takes per shot
  *   npm run test-run -- samples/other.png --takes 3 --yes
  *
- * One prompt per line in samples/<name>.txt. At 5 s and 480p each take is $0.025.
+ * samples/<name>.txt holds the motion prompt, and optionally a "focus: x,y" line for
+ * the medium and close-up crops. One prompt makes wide, medium and close-up shots;
+ * several prompts (one per line) are drafted as given. At 5 s and 480p each take is $0.025.
  * It stops after the drafts: star a take in the viewer (npm run view), then
  * npm run final -- <session> and npm run compare -- <session>.
  */
@@ -15,6 +17,7 @@ import { basename, extname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { estimateCostUsd } from "../src/mischief.ts";
 import { draftTakes } from "../src/app/commands.ts";
+import { parseFocus } from "../src/app/shots.ts";
 import { createSession, totals } from "../src/app/session.ts";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
@@ -27,12 +30,16 @@ const { values, positionals } = parseArgs({
 const image = positionals[0] ?? (await firstSample());
 const promptFile = join("samples", `${basename(image, extname(image))}.txt`);
 if (!existsSync(promptFile)) throw new Error(`Add the motion prompts to ${promptFile}, one per line.`);
-const prompts = (await readFile(promptFile, "utf8")).split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+const lines = (await readFile(promptFile, "utf8")).split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+const focusLine = lines.find((l) => /^focus:/i.test(l));
+const prompts = lines.filter((l) => l !== focusLine);
+const shots = prompts.length === 1 ? { focus: parseFocus(focusLine?.replace(/^focus:/i, "") ?? "0.5,0.5") } : undefined;
+const variants = shots ? 3 : prompts.length;
 const takes = Number(values.takes);
-const planned = Math.round(prompts.length * takes * estimateCostUsd(5, "480p") * 1000) / 1000;
+const planned = Math.round(variants * takes * estimateCostUsd(5, "480p") * 1000) / 1000;
 
 if (!values.yes) {
-  console.log(`This makes ${prompts.length * takes} draft takes of ${image} for about $${planned}. Run again with --yes to go ahead.`);
+  console.log(`This makes ${variants * takes} draft takes${shots ? " (wide, medium and close-up)" : ""} of ${image} for about $${planned}. Run again with --yes to go ahead.`);
   process.exit(0);
 }
 
@@ -40,6 +47,7 @@ const session = await createSession(image);
 await draftTakes(session, {
   prompts,
   takes,
+  ...(shots ? { shots } : {}),
   duration: 5,
   resolution: "480p",
   confirm: async () => true,

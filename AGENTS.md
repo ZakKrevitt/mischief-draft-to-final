@@ -11,7 +11,15 @@ A two-model workflow on OpenRouter's video API: cheap draft takes in tbc/mischie
 - `src/app/session.ts`: the session file `runs/<name>/session.json` and its states.
 - `src/app/commands.ts`: `draftTakes`, `resumeTakes`, `finishTake`, `compare`.
 - `src/app/cli.ts`: the `npm run` commands. `src/app/viewer.ts` and `viewer.html`: the local viewer.
-- `scripts/test-run.ts`: drafts every prompt in `samples/<name>.txt` (2 takes each by default).
+- `src/app/shots.ts`: the default shots. `planShots(size, prompt)` picks each shot's zoom and crop; `cropStart` writes it with ffmpeg.
+- `scripts/test-run.ts`: drafts `samples/<name>.txt`. One prompt line (plus an optional `focus: x,y`) makes the three shots; several prompt lines are drafted as given. 2 takes each by default.
+
+## Shots
+
+- One prompt becomes wide (zoom 1, the session image), medium (1.8x) and close-up (3x), cropped 16:9 around `--focus` and saved as `start-medium.jpg` and `start-close.jpg` (with `-2`, `-3` on later runs) in the session. Each take records `shot` and `image`; `finishTake` and the viewer use `take.image`, so the final starts from the starred take's own frame.
+- Never upscale a crop. A crop keeps at least 1280x720 real pixels, the 720p final's frame (`MIN_CROP`). The zoom is capped at `min(width, height x 16/9) / 1280`. A shot whose zoom is under 1.3 times the previous shot's would look the same, so it starts from the previous shot's frame with a push-in camera line (`push` in `SHOTS`). Crop widths are multiples of 32, so crops are exactly 16:9. The draft logs the real crop sizes and any cap.
+- Crops are written after `approve()`, never before, and never overwrite: `start-medium.jpg`, then `start-medium-2.jpg` and so on. A take keeps pointing at the exact frame it was drafted from.
+- Why crops and not only camera words: mischief holds the first frame's framing, so "close-up" in the prompt over a wide frame mostly stays wide.
 
 ## The session state machine
 
@@ -145,4 +153,5 @@ Request body `submitFinal` sends:
 
 - Takes finish in parallel and each saves the whole session, so `saveSession` writes each save to its own temp file before the rename. One shared temp name made concurrent renames fail.
 - mischief is 16 fps, Seedance 24 fps. `compare` resamples both to 24 fps and holds the last frame of the shorter clip.
+- The shots need a big start image. The Riviera sample was re-rendered at 4K with `google/gemini-3-pro-image-preview` (`image_size: "4K"`); `google/gemini-3-pro-image` refused 4K with a free 400.
 - Homebrew ffmpeg has no drawtext, so `compare` draws its cost labels as PNGs (`src/app/label.ts`, a 5x7 bitmap font) and lays them on with `overlay`.

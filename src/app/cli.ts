@@ -1,7 +1,9 @@
 /**
  * mischief-draft-to-final CLI.
  *
- *   npm run draft -- <image> --prompt "..." [--prompt "..."] [--takes 4] [--duration 5] [--resolution 480p]
+ *   npm run draft -- <image> --prompt "..." [--focus 0.5,0.5] [--takes 2]   one prompt: wide, medium and close-up shots
+ *   npm run draft -- <image> --shots none --prompt "..." [--prompt "..."] [--takes 4]   prompts as given
+ *        [--duration 5] [--resolution 480p] on either
  *   npm run draft -- --session <name> --prompt "..."        more takes on an existing session
  *   npm run draft -- --session <name> --resume              finish takes an interrupted run left behind
  *   npm run star -- <session> <take>
@@ -15,6 +17,7 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { DURATIONS, RESOLUTIONS, type Duration, type Resolution } from "../mischief.ts";
+import { parseFocus } from "./shots.ts";
 import { compare, draftTakes, finishTake, resumeTakes, type Confirm } from "./commands.ts";
 import type { FinalResolution } from "./seedance.ts";
 import { clipCost, createSession, listSessions, loadSession, saveSession, star, totals } from "./session.ts";
@@ -44,7 +47,9 @@ async function main(argv: string[]) {
     allowPositionals: true,
     options: {
       prompt: { type: "string", multiple: true },
-      takes: { type: "string", default: "4" },
+      takes: { type: "string" },
+      shots: { type: "string" },
+      focus: { type: "string" },
       duration: { type: "string" },
       resolution: { type: "string" },
       session: { type: "string" },
@@ -72,9 +77,15 @@ async function main(argv: string[]) {
       const resolution = (values.resolution ?? "480p") as Resolution;
       if (!DURATIONS.includes(duration)) throw new Error(`mischief takes ${DURATIONS.join(" or ")} seconds.`);
       if (!RESOLUTIONS.includes(resolution)) throw new Error(`mischief takes ${RESOLUTIONS.join(" or ")}.`);
+      const prompts = values.prompt ?? [];
+      // Shots are the default for one prompt; several prompts, or --shots none, draft the prompts as given.
+      if (values.shots !== undefined && !["on", "none"].includes(values.shots)) throw new Error(`--shots takes on or none, got "${values.shots}".`);
+      const shots = values.shots === "none" ? false : values.shots === "on" || prompts.length === 1;
+      if (values.focus && !shots) throw new Error("--focus places the medium and close-up crops; it only applies with shots (one --prompt).");
       await draftTakes(session, {
-        prompts: values.prompt ?? [],
-        takes: Number(values.takes),
+        prompts,
+        takes: Number(values.takes ?? (shots ? 2 : 4)),
+        ...(shots ? { shots: { focus: parseFocus(values.focus ?? "0.5,0.5") } } : {}),
         duration,
         resolution,
         confirm: confirmer(values.yes),

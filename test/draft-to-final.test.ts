@@ -317,3 +317,116 @@ test("a draft whose submit may have been billed is counted at its estimate", asy
   assert.equal(session.takes.filter((t) => t.billing === "may_be_billed").length, 1);
   assert.equal(sessions.totals(session).draftsUsd, 0.075);
 });
+
+test("shots keep every crop at 1280x720 real pixels or more", async () => {
+  const { planShots, maxZoom } = await import("../src/app/shots.ts");
+  const rows = (r: ReturnType<typeof planShots>) => r.plans.map((p) => [p.shot.name, p.zoom, p.crop.width, p.crop.height, p.frame]);
+  // A 4K image from the image model: all three shots crop for real, exactly 16:9.
+  const big = planShots({ width: 5504, height: 3072 }, "the car drives");
+  assert.deepEqual(rows(big), [
+    ["wide", 1, 5461, 3071, "wide"],
+    ["medium", 1.82, 3008, 1692, "medium"],
+    ["close", 3.05, 1792, 1008, "close"],
+  ]);
+  assert.deepEqual(big.notes, []);
+  assert.match(big.plans[2]!.prompt, /^Close-up on the subject.*the car drives$/);
+  // 1080p: the medium is capped at 1.5x; a close-up capped at the same 1.5x would be the same
+  // shot, so it starts from the medium crop and pushes in.
+  const hd = planShots({ width: 1920, height: 1080 }, "x");
+  assert.deepEqual(rows(hd), [
+    ["wide", 1, 1920, 1080, "wide"],
+    ["medium", 1.5, 1280, 720, "medium"],
+    ["close", 1.5, 1280, 720, "medium"],
+  ]);
+  assert.match(hd.plans[2]!.prompt, /^The camera pushes in steadily to a close-up/);
+  assert.match(hd.notes.join("\n"), /Close-up: .* starts from the medium frame/);
+  // 1K: too small to crop at all, so medium and close-up push in from the full frame instead of upscaling.
+  const small = planShots({ width: 1376, height: 768 }, "x");
+  assert.ok(maxZoom({ width: 1376, height: 768 }) < 1.1);
+  assert.deepEqual(small.plans.map((p) => [p.zoom, p.frame]), [[1, "wide"], [1, "wide"], [1, "wide"]]);
+  assert.match(small.plans[1]!.prompt, /^The camera pushes in to a medium shot/);
+  assert.equal(small.notes.length, 2);
+});
+
+test("one prompt drafts wide, medium and close-up takes, and the final starts from the starred crop", async (t) => {
+  if (!hasFfmpeg) return t.skip("ffmpeg not installed");
+  const big = join(tmp, "big.jpg");
+  execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=3840x2160", "-frames:v", "1", big]);
+  const calls = fakeOpenRouter();
+  const session = await sessions.createSession(big, "shots");
+  const lines: string[] = [];
+  await commands.draftTakes(session, { prompts: ["the car drives"], takes: 2, shots: { focus: [0.5, 0.82] }, duration: 5, resolution: "480p", confirm: yes, log: (l) => lines.push(l), client: fast });
+  assert.deepEqual(session.takes.map((x) => [x.n, x.shot, x.image]), [
+    [1, "wide", "start.jpg"], [2, "wide", "start.jpg"],
+    [3, "medium", "start-medium.jpg"], [4, "medium", "start-medium.jpg"],
+    [5, "close", "start-close.jpg"], [6, "close", "start-close.jpg"],
+  ]);
+  const dir = join(process.env.MISCHIEF_RUNS_DIR!, "shots");
+  for (const f of ["start-medium.jpg", "start-close.jpg"]) {
+    assert.equal(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", join(dir, f)]).toString().trim(), "1280,720");
+  }
+  assert.ok(lines.some((l) => l === "Close-up: 3x crop, 1280x720 real pixels"), lines.join("\n"));
+  // Each shot sends its own frame and camera line.
+  const submits = calls.filter((c) => c.method === "POST");
+  const frames = new Set(submits.map((c) => JSON.stringify(c.body).length));
+  assert.equal(submits.length, 6);
+  assert.ok(frames.size >= 3);
+  assert.match(submits.find((c) => JSON.stringify(c.body).includes("Close-up"))!.body.prompt, /^Close-up on the subject/);
+  // The final for a close-up take sends the close-up crop, not the wide image.
+  sessions.star(session, 5);
+  const before = calls.length;
+  await commands.finishTake(session, { confirm: yes, log: quiet, client: fast });
+  const finalBody = calls.slice(before).find((c) => c.method === "POST")!.body;
+  const crop = readFileSync(join(dir, "start-close.jpg")).toString("base64");
+  assert.equal(finalBody.frame_images[0].image_url.url, `data:image/jpeg;base64,${crop}`);
+  assert.match(finalBody.prompt, /^Close-up on the subject/);
+});
+
+test("shots need exactly one prompt", async () => {
+  fakeOpenRouter();
+  const session = await sessions.createSession(IMAGE, "shots-two");
+  await assert.rejects(
+    commands.draftTakes(session, { prompts: ["a", "b"], takes: 1, shots: { focus: [0.5, 0.5] }, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast }),
+    /one --prompt, or --shots none/,
+  );
+});
+
+test("a capped crop never rounds below 1280x720", async () => {
+  const { planShots } = await import("../src/app/shots.ts");
+  for (const [w, h] of [[3840, 2144], [3840, 2160], [2752, 1536], [1999, 1125], [4000, 3000]] as const) {
+    for (const p of planShots({ width: w, height: h }, "x").plans) {
+      assert.ok(p.crop.width >= 1280 && p.crop.height >= 720, `${w}x${h} ${p.shot.name} ${p.crop.width}x${p.crop.height}`);
+      assert.ok(p.crop.width <= Math.min(w, (h * 16) / 9) && p.crop.height <= h);
+      if (p.frame !== "wide") assert.equal(p.crop.width * 9, p.crop.height * 16, "exactly 16:9");
+    }
+  }
+});
+
+test("a second shots run, or a declined one, never changes the frame of an earlier take", async (t) => {
+  if (!hasFfmpeg) return t.skip("ffmpeg not installed");
+  const big = join(tmp, "big2.jpg");
+  execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=3840x2160", "-frames:v", "1", big]);
+  const calls = fakeOpenRouter();
+  const session = await sessions.createSession(big, "shots-again");
+  const dir = join(process.env.MISCHIEF_RUNS_DIR!, "shots-again");
+  const run = (focus: [number, number], confirm = yes) =>
+    commands.draftTakes(session, { prompts: ["x"], takes: 1, shots: { focus }, duration: 5, resolution: "480p", confirm, log: quiet, client: fast });
+  await run([0.1, 0.1]);
+  const first = readFileSync(join(dir, "start-close.jpg"));
+  // A declined run spends nothing and writes no crop.
+  const submits = calls.filter((c) => c.method === "POST").length;
+  const budgetConfirm = async () => false;
+  await assert.rejects(commands.draftTakes(session, { prompts: ["x"], takes: 200, shots: { focus: [0.9, 0.9] }, duration: 5, resolution: "480p", confirm: budgetConfirm, log: quiet, client: fast }));
+  assert.equal(calls.filter((c) => c.method === "POST").length, submits);
+  assert.equal(existsSync(join(dir, "start-close-2.jpg")), false);
+  // A second run with another focus gets its own files; the first close-up take still points at the first crop.
+  await run([0.9, 0.9]);
+  assert.deepEqual(session.takes.map((x) => x.image), ["start.jpg", "start-medium.jpg", "start-close.jpg", "start.jpg", "start-medium-2.jpg", "start-close-2.jpg"]);
+  assert.deepEqual(readFileSync(join(dir, "start-close.jpg")), first);
+  assert.notDeepEqual(readFileSync(join(dir, "start-close-2.jpg")), first);
+  sessions.star(session, 3);
+  const before = calls.length;
+  await commands.finishTake(session, { confirm: yes, log: quiet, client: fast });
+  const body = calls.slice(before).find((c) => c.method === "POST")!.body;
+  assert.equal(body.frame_images[0].image_url.url, `data:image/jpeg;base64,${first.toString("base64")}`);
+});

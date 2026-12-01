@@ -6,6 +6,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -24,6 +25,7 @@ import {
   type VideoJob,
 } from "../mischief.ts";
 import { labelPng } from "./label.ts";
+import { cropStart, imageSize, planShots, shotLabel, type ShotName, type Size } from "./shots.ts";
 import {
   DEFAULT_FINAL_MODEL,
   estimateFinalCostUsd,
@@ -47,8 +49,13 @@ export type Log = (line: string) => void;
 
 export interface DraftOptions {
   prompts: string[];
-  /** Takes per prompt. */
+  /** Takes per prompt, or per shot. */
   takes: number;
+  /**
+   * Expand the one prompt into wide, medium and close-up shots, each from its own
+   * crop of the start image around focus (x,y fractions). Leave out to use the prompts as given.
+   */
+  shots?: { focus: [number, number] };
   duration: Duration;
   resolution: Resolution;
   confirm: Confirm;
@@ -63,20 +70,48 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
   const prompts = opts.prompts.map((p) => p.trim()).filter(Boolean);
   if (prompts.length === 0) throw new Error("mischief needs a motion prompt. Pass --prompt \"slow push in, leaves drifting\".");
   if (!Number.isInteger(opts.takes) || opts.takes < 1) throw new Error("--takes must be a whole number, 1 or more.");
+  if (opts.shots && prompts.length !== 1) throw new Error("Shots expand one prompt into wide, medium and close-up. Pass one --prompt, or --shots none to use several.");
+
+  // What to draft: one variant per shot (its own start frame and camera line), or each prompt as given.
+  const dir = sessionDir(session.name);
+  // What to draft: one variant per shot (its own start frame and camera line), or each prompt as given.
+  // Crops are planned here but written only after the spend is approved, each under a new name,
+  // so a declined run or a second run with another --focus never changes the frame of an earlier take.
+  let variants: { prompt: string; image: string; shot?: ShotName }[] = prompts.map((prompt) => ({ prompt, image: session.image }));
+  const crops: { file: string; crop: Size }[] = [];
+  if (opts.shots) {
+    const { plans, notes } = planShots(imageSize(join(dir, session.image)), prompts[0]!);
+    notes.forEach((n) => opts.log(n));
+    const files = new Map<ShotName, string>();
+    for (const p of plans) {
+      if (p.frame !== p.shot.name) continue;
+      if (p.zoom === 1) files.set(p.shot.name, session.image);
+      else {
+        const file = freshName(dir, `start-${p.shot.name}`);
+        files.set(p.shot.name, file);
+        crops.push({ file, crop: p.crop });
+        opts.log(`${p.shot.label}: ${p.zoom}x crop, ${p.crop.width}x${p.crop.height} real pixels`);
+      }
+    }
+    variants = plans.map((p) => ({ prompt: p.prompt, image: files.get(p.frame)!, shot: p.shot.name }));
+  }
 
   const each = estimateCostUsd(opts.duration, opts.resolution);
-  const count = prompts.length * opts.takes;
+  const count = variants.length * opts.takes;
   const budget = createBudget({ confirm: (planned) => opts.confirm(`Planned drafts cost about $${planned}. Go ahead?`) });
   const batch = await budget.approve(each * count);
+  for (const c of crops) cropStart(join(dir, session.image), join(dir, c.file), c.crop, opts.shots!.focus);
   const guard = createBatchGuard();
   opts.log(`${count} draft take${count === 1 ? "" : "s"} in ${MISCHIEF_MODEL}, ${opts.duration} s at ${opts.resolution}, about ${usd(each * count)}`);
 
   const first = Math.max(0, ...session.takes.map((t) => t.n)) + 1;
-  const planned: Take[] = prompts.flatMap((prompt, p) =>
+  const planned: Take[] = variants.flatMap((v, p) =>
     Array.from({ length: opts.takes }, (_, i) => ({
       n: first + p * opts.takes + i,
       state: "submitted" as const,
-      prompt,
+      prompt: v.prompt,
+      image: v.image,
+      ...(v.shot ? { shot: v.shot } : {}),
       model: MISCHIEF_MODEL,
       duration: opts.duration,
       resolution: opts.resolution,
@@ -87,7 +122,6 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
     })),
   );
 
-  const image = join(sessionDir(session.name), session.image);
   const skipped: Take[] = [];
   await mapWithConcurrency(planned, 3, async (take) => {
     // A bad key, no credits, or an outage: stop, and leave the rest unsubmitted.
@@ -98,7 +132,7 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
     const hold = budget.reserve(each, batch);
     const started = Date.now();
     try {
-      const job = await submit({ image, prompt: take.prompt, duration: opts.duration, resolution: opts.resolution, seed: take.seed }, opts.client);
+      const job = await submit({ image: join(dir, take.image ?? session.image), prompt: take.prompt, duration: opts.duration, resolution: opts.resolution, seed: take.seed }, opts.client);
       take.jobId = job.id;
       take.pollingUrl = job.polling_url;
       session.takes.push(take);
@@ -191,7 +225,8 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   const model = opts.model ?? DEFAULT_FINAL_MODEL;
   const duration = opts.duration ?? 5;
   const resolution = opts.resolution ?? "720p";
-  const image = join(sessionDir(session.name), session.image);
+  // The final starts from the same frame as the starred take: its crop, for a medium or close-up shot.
+  const image = join(sessionDir(session.name), take.image ?? session.image);
   validateFinal({ image, prompt: take.prompt, model, duration, resolution });
 
   const known = estimateFinalCostUsd(model, duration, resolution);
@@ -296,7 +331,8 @@ export async function compare(session: Session, log: Log, mediaDir = "media"): P
   const dir = sessionDir(session.name);
   const mp4 = join(mediaDir, `${session.name}-draft-vs-final.mp4`);
   const gif = join(mediaDir, `${session.name}-draft-vs-final.gif`);
-  const left = `Draft, mischief, ${usd(clipCost(draft))}`;
+  const shot = shotLabel(draft.shot);
+  const left = `Draft${shot ? `, ${shot.toLowerCase()}` : ""}, mischief, ${usd(clipCost(draft))}`;
   const right = `Final, ${final.model.replace(/^bytedance\//, "")}, ${usd(clipCost(final))}`;
 
   // Labels are PNGs drawn by label.ts and laid on with overlay, so they work on ffmpeg
@@ -336,3 +372,11 @@ export async function compare(session: Session, log: Log, mediaDir = "media"): P
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
+
+/** start-close.jpg, or start-close-2.jpg and on if that name is taken: a crop is never overwritten. */
+function freshName(dir: string, base: string): string {
+  for (let i = 1; ; i++) {
+    const name = i === 1 ? `${base}.jpg` : `${base}-${i}.jpg`;
+    if (!existsSync(join(dir, name))) return name;
+  }
+}

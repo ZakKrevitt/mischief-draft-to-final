@@ -1,3 +1,4 @@
-The red convertible drives down the winding coast road toward the sea and swings around the hairpin bend, the robot driver's copper wiring fluttering in the wind, a puff of dust lifting off the road. Cypress trees sway and the small wind turbines on the ridge turn. Slow pan following the car.
-Slow aerial push forward over the lemon terraces and solar-tiled villa roofs while the red convertible speeds along the cliff road below. The wind turbines on the ridge spin, white waves roll onto the rocks, a sailboat glides across the cobalt bay. Smooth, steady camera.
-The red convertible accelerates downhill and passes beneath a row of umbrella pines, bars of shadow sliding over the car and the robot driver, who lifts one wired hand to wave. Lemons bounce in the crate on the back seat. The camera tilts down to follow the car toward the sea.
+# One motion prompt: the kit drafts it as a wide, a medium and a close-up shot.
+# focus is where the medium and close-up crops center, as fractions of the image (the car, low in the frame).
+focus: 0.46,0.85
+The red convertible drives along the coast road, the robot driver lifting one wired hand to wave, copper wiring and scarf fluttering in the wind, lemons bouncing in the crate on the back seat. Cypress trees sway in the breeze.
