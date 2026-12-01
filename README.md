@@ -2,7 +2,9 @@
 
 Try a shot cheaply in [tbc/mischief-1](https://openrouter.ai/tbc/mischief-1), star the take you like, then send that same start frame and motion prompt to [Seedance](https://openrouter.ai/bytedance/seedance-2.0) for the final. A CLI does the paid steps; a small local viewer shows the takes, the star, and the draft beside the final with both costs.
 
-<!-- Hero GIF (media/riviera-draft-vs-final.gif) goes here after the first real run. -->
+![Draft in mischief vs final in Seedance](media/riviera-draft-vs-final.gif)
+
+Real run: 6 drafts in mischief for $0.15 (the starred take 6 was $0.025), then one Seedance 2.0 final at 720p for $0.76 in 146 s. $0.91 in all.
 
 ## Copy for AI
 

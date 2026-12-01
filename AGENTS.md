@@ -83,7 +83,7 @@ Job fields worth knowing: `status_detail` (`submitting`, `queued_at_provider`, `
 
 ## Seedance (the final)
 
-Facts from `GET /api/v1/videos/models` on 2026-12-01 and OpenRouter's model pages. Not yet confirmed by a paid call from this repo; the first real run should check the marked rows.
+Facts from `GET /api/v1/videos/models` on 2026-12-01 and OpenRouter's model pages. The last row was confirmed by the first paid run from this repo.
 
 | Fact | Value |
 | --- | --- |
@@ -95,7 +95,7 @@ Facts from `GET /api/v1/videos/models` on 2026-12-01 and OpenRouter's model page
 | Audio | On by default (`generate_audio: true`), same price with or without |
 | Billing | Video tokens: width x height x 24 x seconds / 1024. 2.0 is $0.000007 per token ($0.0000077 at 1080p), so 5 s at 720p is 108,000 tokens, about $0.76 |
 | Passthrough | `watermark`, `req_key` (and `output_format` on 2.5), under `provider.options.seed`. Not used here |
-| To confirm | data: URL images accepted; `usage.cost` matches the token estimate; typical wall time |
+| Confirmed 2026-12-01 | data: URL start frame accepted. `usage.cost` was $0.7623 against the $0.756 estimate (about 1 percent over). Wall time 146 s from submit to download for 5 s at 720p. Output 1280x720, 24 fps, 5.06 s |
 
 Request body `submitFinal` sends:
 
