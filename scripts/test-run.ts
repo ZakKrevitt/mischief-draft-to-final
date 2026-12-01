@@ -44,7 +44,8 @@ await draftTakes(session, {
   resolution: "480p",
   log: (l) => console.log(l),
 });
-console.log(`\nDrafts $${totals(session).draftsUsd}. Next: npm run view, star a take, then npm run final -- ${session.name}`);
+const drafts = totals(session).draftsUsd;
+console.log(`\nDrafts ${drafts === null ? "cost unknown" : `$${drafts}`}. Next: npm run view, star a take, then npm run final -- ${session.name}`);
 
 async function firstSample(): Promise<string> {
   const files = (await readdir("samples")).sort().filter((f) => /\.(jpe?g|png|webp)$/i.test(f));
