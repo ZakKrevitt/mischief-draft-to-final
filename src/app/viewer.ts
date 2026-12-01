@@ -30,6 +30,13 @@ export function handler(runsDir = RUNS_DIR) {
   const root = resolve(runsDir);
   return async (req: IncomingMessage, res: ServerResponse) => {
     try {
+      // Only this machine's browser, through localhost, may talk to the viewer. This blocks
+      // DNS-rebinding (a foreign Host) and other sites posting to it (a foreign Origin).
+      if (!isLocalHost(req.headers.host)) return json(res, 403, { error: "The viewer only answers on localhost." });
+      if (req.headers.origin !== undefined && !isLocalOrigin(req.headers.origin)) return json(res, 403, { error: "Requests from other sites are refused." });
+      if (req.method === "POST" && !/^application\/json\b/i.test(req.headers["content-type"] ?? "")) {
+        return json(res, 415, { error: "Send application/json." });
+      }
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method === "GET" && url.pathname === "/") {
         return send(res, 200, await readFile(HTML), "text/html; charset=utf-8");
@@ -55,6 +62,22 @@ export function handler(runsDir = RUNS_DIR) {
       json(res, 400, { error: (err as Error).message });
     }
   };
+}
+
+const LOCAL_NAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function isLocalHost(host: string | undefined): boolean {
+  if (!host) return false;
+  return LOCAL_NAMES.has(host.replace(/:\d+$/, "").toLowerCase());
+}
+
+function isLocalOrigin(origin: string): boolean {
+  try {
+    const u = new URL(origin);
+    return u.protocol === "http:" && isLocalHost(u.host);
+  } catch {
+    return false;
+  }
 }
 
 /** Video needs range requests so the browser can loop and seek. */

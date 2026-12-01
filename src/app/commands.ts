@@ -9,7 +9,9 @@ import { execFileSync } from "node:child_process";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  createBatchGuard,
   createBudget,
+  resumableJob,
   download,
   estimateCostUsd,
   mapWithConcurrency,
@@ -64,7 +66,8 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
   const each = estimateCostUsd(opts.duration, opts.resolution);
   const count = prompts.length * opts.takes;
   const budget = createBudget({ confirm: (planned) => opts.confirm(`Planned drafts cost about $${planned}. Go ahead?`) });
-  await budget.approve(each * count);
+  const batch = await budget.approve(each * count);
+  const guard = createBatchGuard();
   opts.log(`${count} draft take${count === 1 ? "" : "s"} in ${MISCHIEF_MODEL}, ${opts.duration} s at ${opts.resolution}, about ${usd(each * count)}`);
 
   const first = Math.max(0, ...session.takes.map((t) => t.n)) + 1;
@@ -84,8 +87,14 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
   );
 
   const image = join(sessionDir(session.name), session.image);
-  const results = await mapWithConcurrency(planned, 3, async (take) => {
-    const hold = budget.reserve(each);
+  const skipped: Take[] = [];
+  await mapWithConcurrency(planned, 3, async (take) => {
+    // A bad key, no credits, or an outage: stop, and leave the rest unsubmitted.
+    if (guard.stopped) {
+      skipped.push(take);
+      return take;
+    }
+    const hold = budget.reserve(each, batch);
     const started = Date.now();
     try {
       const job = await submit({ image, prompt: take.prompt, duration: opts.duration, resolution: opts.resolution, seed: take.seed }, opts.client);
@@ -95,22 +104,31 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
       await saveSession(session);
       await finishClip(session, take, job, `take-${pad(take.n)}.mp4`, started, opts.client);
       hold.settle(take.costUsd ?? null);
+      guard.succeeded();
       opts.log(`take ${take.n}: ${usd(clipCost(take))}, ${take.wallTimeS} s  ${take.prompt}`);
     } catch (err) {
-      // A rejected submit is not billed; a job that started may have been, so keep its estimate.
-      if (take.jobId) hold.settle(null);
-      else hold.release();
-      take.state = "failed";
-      take.error = (err as Error).message;
+      // The client knows what may have been billed: a 4xx is free, a 5xx or a poll error may not be.
+      hold.fail(err);
       if (!session.takes.includes(take)) session.takes.push(take);
+      if (resumableJob(err)) {
+        // The job exists; polling or the download broke. Keep it submitted so --resume finishes it for free.
+        take.error = (err as Error).message;
+        opts.log(`take ${take.n} is still running at OpenRouter (${take.error}). Finish it with npm run draft -- --session ${session.name} --resume`);
+      } else {
+        take.state = "failed";
+        take.error = (err as Error).message;
+        opts.log(`take ${take.n} failed: ${take.error}`);
+      }
       await saveSession(session);
-      opts.log(`take ${take.n} failed: ${take.error}`);
+      if (guard.failed(err)) opts.log("Stopping the batch: " + (err as Error).message);
     }
     return take;
   });
+  batch.close();
   session.takes.sort((a, b) => a.n - b.n);
   await saveSession(session);
-  return results.map((r, i) => (r.status === "fulfilled" ? r.value : planned[i]!));
+  if (skipped.length) opts.log(`${skipped.length} take${skipped.length === 1 ? " was" : "s were"} not submitted.`);
+  return planned.filter((t) => !skipped.includes(t));
 }
 
 /** Picks up takes left in "submitted" by an interrupted run. Costs nothing new. */
@@ -121,10 +139,10 @@ export async function resumeTakes(session: Session, log: Log, client?: ClientOpt
       await finishClip(session, take, jobFrom(take), `take-${pad(take.n)}.mp4`, Date.now(), client);
       log(`take ${take.n}: resumed, ${usd(clipCost(take))}`);
     } catch (err) {
-      take.state = "failed";
       take.error = (err as Error).message;
+      if (!resumableJob(err)) take.state = "failed";
       await saveSession(session);
-      log(`take ${take.n} failed: ${take.error}`);
+      log(`take ${take.n} ${take.state === "failed" ? "failed" : "is still not finished"}: ${take.error}`);
     }
   }
   return open.length;
@@ -201,8 +219,8 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   try {
     await finishClip(session, final, job, "final.mp4", started, { timeoutMs: 20 * 60_000, ...opts.client });
   } catch (err) {
-    // A timeout leaves the job submitted so the next run resumes it; anything else is a failure.
-    if (!/Timed out/.test((err as Error).message)) {
+    // A poll or download error leaves the job submitted so the next run resumes it; a failed job is final.
+    if (!resumableJob(err)) {
       final.state = "failed";
       final.error = (err as Error).message;
       await saveSession(session);

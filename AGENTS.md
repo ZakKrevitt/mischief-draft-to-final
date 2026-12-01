@@ -23,7 +23,7 @@ Each take and the final has one `state`:
     +--submit 4xx/5xx--> failed <--job failed/cancelled/expired--+
 ```
 
-The job id and polling URL are written to `session.json` right after submit, before polling. So an interrupted run never pays twice: `finishTake` resumes a `submitted` final, `resumeTakes` resumes `submitted` takes. A poll timeout leaves the final `submitted` for that reason. Only a `completed` take can be starred, and the final needs a star (or `--take`).
+The job id and polling URL are written to `session.json` right after submit, before polling. So an interrupted run never pays twice: `finishTake` resumes a `submitted` final, `resumeTakes` resumes `submitted` takes. A poll or download error (`resumableJob(err)`) leaves the take or final `submitted` for that reason; only a refused submit or a job that ended `failed`, `cancelled` or `expired` becomes `failed`. Draft batches use `createBatchGuard`, so a bad key, no credits or a run of 5xx stops the batch instead of submitting the rest. Only a `completed` take can be starred, and the final needs a star (or `--take`).
 
 ## mischief (the drafts)
 
@@ -116,17 +116,21 @@ Request body `submitFinal` sends:
 
 ## Rules for code that calls mischief or Seedance
 
-- Every submit is a paid generation. Never retry a submit automatically. Retry only polls and downloads, and only on 429, 5xx or a network error (the client does this).
+- Every submit is a paid generation. Never retry a submit automatically. Retry only polls and downloads, and only on 429, 5xx or a network error (the client does this: polls keep going through an outage until the timeout, downloads retry six times with backoff).
+- Store `job.id` as soon as `submit()` returns (or take it from the error). After a poll or download error, `resumableJob(err)` returns the job: finish it with `resume(job)`, which never submits again. Only a clip with no job, or one that ended `failed`, `cancelled` or `expired`, needs a new submit.
+- Stop a batch at the first error where `shouldStopBatch(err)` is true: a missing or bad key (401), no credits (402) or no access (403). Every later submit would fail the same way.
+- In a batch, use `createBatchGuard()`: call `guard.succeeded()` after each clip, and stop the batch when `guard.failed(err)` returns true. It stops on any `shouldStopBatch` error; after 3 submits in a row that failed with a 5xx, a network error or a 429 (an outage or a rate-limit storm); and after 5 submit failures in the batch that may have been billed (5xx or network), so an on-and-off outage stops too. Other free failures (a 400, or a job that ended `failed`) neither count nor reset the run. With 3 clips in flight, expect up to 5 failed submits before the stop takes effect.
 - Validate duration and resolution before submitting (`validateRequest`). The API would reject them anyway, but a local error is clearer.
 - Show cost and wall time for every run. Use `usage.cost` when present, the price table otherwise.
-- Kits that run many clips use `createBudget` (confirm above $5, hard stop at $20) and `mapWithConcurrency` with a limit of 3. Call `approve(plannedTotal)` once before the batch, `reserve(estimate)` before each submit, then `settle(cost)` or `release()` on the returned hold when the clip finishes or fails. `reserve()` refuses to cross the confirm line if `approve()` was skipped.
-- The key comes from `OPENROUTER_API_KEY` in `.env`. The client sends it only to openrouter.ai.
+- Kits that run many clips use `createBudget` (confirm above $5, hard stop at $20) and `mapWithConcurrency` with a limit of 3. Call `const batch = await approve(plannedTotal)` once before the batch, `reserve(estimate, batch)` before each submit, then `settle(cost)` when the clip finishes, and `batch.close()` when the batch ends (also when it stops early). `approve()` commits the whole batch at once, so overlapping batches are counted together and an approved clip is never refused later. `reserve()` without an approval refuses to cross the confirm line.
+- When a clip fails, check `resumableJob(err)` first. If it returns a job, keep the hold open, call `resume(job)`, then `settle(result.costUsd)`. Call `fail(err)` only when there is nothing to resume; `fail()` closes the hold, so a later `settle()` is ignored. Once confirmed, the session is not asked again below the hard stop. The budget counts one process only, so the hard stop does not add up across reruns.
+- `fail(err)` follows OpenRouter's billing rules (`billingOutcome(err)`): a 4xx on submit, an error before submit, or a job that ended `failed`, `cancelled` or `expired` releases the hold. A 5xx or network error on submit (the job may have started), a poll timeout or error, or a download error after completion keeps it. A failed job can still be charged in rare cases (moderation), so check https://openrouter.ai/activity before assuming a retry is free.
+- The key comes from `OPENROUTER_API_KEY` in `.env`. The client sends it only to openrouter.ai and its https subdomains (regional hosts), never to signed storage URLs. If a host refuses it, polls fall back to `/api/v1/videos/{id}` and downloads to `/api/v1/videos/{id}/content`, then the signed `urls[0]`.
 - Always send a prompt. The client refuses a request without one, because the API returns 400.
 - Do not promise reproducible clips from a seed. To keep a take, keep the MP4.
 - Download within 24 hours of completion, or keep the bytes yourself.
 - Any image shape works as input, but mischief center-crops it to 16:9, so frame the subject in the middle. For a vertical or square result, generate 16:9 and crop afterwards with ffmpeg; mischief cannot output portrait.
 - No start image yet? Make a still with a cheap image model first, then animate it.
-
 - The final is one paid call of about $0.76: always ask first (`confirm`), and show the model, length, resolution and estimate in the question. `--yes` is the only way past it.
 - Send the draft's start frame and its exact prompt. Do not rewrite the prompt between draft and final, or the comparison stops meaning anything.
 - Save the job id before polling, so a crash or Ctrl-C can be resumed instead of paid for again.

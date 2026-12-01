@@ -117,6 +117,30 @@ test("a rejected draft is marked failed and never resubmitted", async () => {
   assert.throws(() => sessions.star(session, 1), /only a finished take/);
 });
 
+test("a bad key stops the batch after the first refusals", async () => {
+  const calls = fakeOpenRouter({ failSubmit: () => 401 });
+  const session = await sessions.createSession(IMAGE, "bad-key");
+  const takes = await commands.draftTakes(session, { prompts: ["x"], takes: 6, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast });
+  const posts = calls.filter((c) => c.method === "POST").length;
+  assert.ok(posts <= 3, `expected at most 3 submits, got ${posts}`);
+  assert.equal(takes.length, posts);
+});
+
+test("a take whose download breaks stays resumable and is finished without a new submit", async () => {
+  let downloads = 0;
+  const calls = fakeOpenRouter({ video: () => { if (downloads++ < 6) throw new Error("socket hang up"); return new Uint8Array([1]); } });
+  const session = await sessions.createSession(IMAGE, "resumable");
+  await commands.draftTakes(session, { prompts: ["x"], takes: 1, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: { ...fast, retryBaseMs: 1 } });
+  const take = session.takes[0]!;
+  assert.equal(take.state, "submitted", "the download outage should leave the take resumable");
+  assert.equal(take.state, "submitted");
+  assert.ok(take.jobId);
+  const before = calls.filter((c) => c.method === "POST").length;
+  await commands.resumeTakes(session, quiet, fast);
+  assert.equal(calls.filter((c) => c.method === "POST").length, before);
+  assert.equal(take.state, "completed");
+});
+
 test("drafts need a prompt", async () => {
   const session = await sessions.createSession(IMAGE, "no-prompt");
   await assert.rejects(commands.draftTakes(session, { prompts: [" "], takes: 1, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast }), /motion prompt/);
@@ -195,9 +219,9 @@ test("viewer lists sessions, stars a take and refuses paths outside runs/", asyn
   const base = `http://127.0.0.1:${(server.address() as any).port}`;
   // The fake fetch is still installed; use the real one for the local server.
   const { request } = await import("node:http");
-  const call = (method: string, path: string, body?: unknown) =>
+  const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
     new Promise<{ status: number; body: string }>((ok, fail) => {
-      const req = request(base + path, { method, headers: { "Content-Type": "application/json" } }, (res) => {
+      const req = request(base + path, { method, headers: { "Content-Type": "application/json", ...headers } }, (res) => {
         let data = "";
         res.on("data", (c) => (data += c));
         res.on("end", () => ok({ status: res.statusCode!, body: data }));
@@ -215,6 +239,11 @@ test("viewer lists sessions, stars a take and refuses paths outside runs/", asyn
     assert.equal((await call("GET", "/files/viewer/take-01.mp4")).status, 200);
     assert.equal((await call("GET", "/files/..%2F..%2Fetc%2Fpasswd")).status, 404);
     assert.equal((await call("GET", "/")).status, 200);
+    assert.equal((await call("POST", "/api/sessions/viewer/star", { take: 1 }, { Origin: "https://evil.example" })).status, 403);
+    assert.equal((await call("POST", "/api/sessions/viewer/star", { take: 1 }, { Host: "evil.example" })).status, 403);
+    assert.equal((await call("POST", "/api/sessions/viewer/star", { take: 1 }, { "Content-Type": "text/plain" })).status, 415);
+    assert.equal((await sessions.loadSession("viewer")).starred, 2);
+    assert.equal((await call("POST", "/api/sessions/viewer/star", { take: 1 }, { Origin: base })).status, 200);
   } finally {
     server.close();
   }

@@ -135,7 +135,7 @@ async function main(argv: string[]) {
 }
 
 async function newSession(image: string | undefined, name?: string) {
-  if (!image) throw new Error("Pass a start image: npm run draft -- samples/orchard.png --prompt \"...\"");
+  if (!image) throw new Error("Pass a start image: npm run draft -- samples/riviera.jpg --prompt \"...\"");
   if (!existsSync(image)) throw new Error(`No file at ${image}.`);
   return createSession(image, name);
 }

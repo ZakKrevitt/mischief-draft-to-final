@@ -148,7 +148,7 @@ function render() {
     $main.replaceChildren(el("div", { class: "empty" },
       el("h2", {}, "No sessions yet"),
       el("p", {}, "Make a few draft takes of a start image, then come back here to pick one."),
-      el("code", {}, 'npm run draft -- samples/orchard.jpg --prompt "slow push in, leaves sway"')));
+      el("code", {}, 'npm run draft -- samples/riviera.jpg --prompt "slow pan following the car"')));
     return;
   }
   if (!sessions.some((s) => s.name === current)) current = sessions[0].name;

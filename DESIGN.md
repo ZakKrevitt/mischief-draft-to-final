@@ -3,7 +3,7 @@
 The viewer (`src/app/viewer.html`) is the only screen.
 
 - Visitor mode: Operate. Someone at their desk comparing short clips and picking one.
-- Direction: a quiet screening room. Near-black neutral background so the clips read true, system sans for text, tabular numerals for costs, one warm amber accent (taken from the orchard's oranges) for the star, the primary button and focus rings.
+- Direction: a quiet screening room. Near-black neutral background so the clips read true, system sans for text, tabular numerals for costs, one warm amber accent (the warm sun of the sample's coast) for the star, the primary button and focus rings.
 - Intensity: low. The clips are the content; the page adds no decoration.
 
 ## Screen: session

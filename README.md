@@ -2,7 +2,7 @@
 
 Try a shot cheaply in [tbc/mischief-1](https://openrouter.ai/tbc/mischief-1), star the take you like, then send that same start frame and motion prompt to [Seedance](https://openrouter.ai/bytedance/seedance-2.0) for the final. A CLI does the paid steps; a small local viewer shows the takes, the star, and the draft beside the final with both costs.
 
-<!-- Hero GIF (media/orchard-draft-vs-final.gif) goes here after the first real run. -->
+<!-- Hero GIF (media/riviera-draft-vs-final.gif) goes here after the first real run. -->
 
 ## Copy for AI
 
@@ -37,14 +37,14 @@ Then the three steps:
 
 ```bash
 # 1. Draft: 4 takes of one start image, 5 s at 480p, $0.10
-npm run draft -- samples/orchard.jpg --prompt "slow push in, leaves sway, birds cross the sky"
+npm run draft -- samples/riviera.jpg --prompt "the convertible drives down the coast road, slow pan following the car"
 
 # 2. Pick: open the viewer, watch the takes, press Star on the best one
 npm run view                # http://localhost:4173
 
 # 3. Finish: same start frame, same prompt, Seedance 2.0 at 720p, about $0.76 (it asks first)
-npm run final -- orchard
-npm run compare -- orchard  # media/orchard-draft-vs-final.gif and .mp4
+npm run final -- riviera
+npm run compare -- riviera  # media/riviera-draft-vs-final.gif and .mp4
 ```
 
 ## Commands
@@ -96,7 +96,7 @@ src/app/cli.ts           the npm run commands
 src/app/viewer.ts        the local viewer server; viewer.html is the page
 scripts/test-run.ts      drafts every prompt in samples/<name>.txt for the sample image
 scripts/check-keys.sh    key check, also the pre-push hook
-samples/                 the start image, its prompts and the house style
+samples/                 the start image, its motion prompts and how it was made
 media/                   side-by-side clips and the cost log from test runs
 AGENTS.md                API facts and rules for coding agents
 PROMPT.md                the Copy for AI prompt

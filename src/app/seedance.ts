@@ -124,7 +124,7 @@ export async function finalBody(req: FinalRequest) {
 export async function submitFinal(req: FinalRequest, opts: ClientOptions = {}): Promise<VideoJob> {
   validateFinal(req);
   const apiKey = opts.apiKey ?? process.env.OPENROUTER_API_KEY;
-  if (!apiKey) throw new MischiefError("OPENROUTER_API_KEY is not set. Copy .env.example to .env and add your key.");
+  if (!apiKey) throw new MischiefError("OPENROUTER_API_KEY is not set. Copy .env.example to .env and add your key.", undefined, undefined, undefined, "prepare");
   const url = new URL("/api/v1/videos", opts.baseUrl ?? OPENROUTER_BASE_URL);
   const res = await fetch(url, {
     method: "POST",
@@ -142,7 +142,7 @@ export async function submitFinal(req: FinalRequest, opts: ClientOptions = {}): 
     try {
       message = JSON.parse(text)?.error?.message ?? message;
     } catch {}
-    throw new MischiefError(`OpenRouter ${res.status} on POST /api/v1/videos: ${message}`, res.status, text);
+    throw new MischiefError(`OpenRouter ${res.status} on POST /api/v1/videos: ${message}`, res.status, text, undefined, "submit");
   }
   return (await res.json()) as VideoJob;
 }
