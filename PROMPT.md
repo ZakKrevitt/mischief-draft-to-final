@@ -16,7 +16,7 @@ what makes the shots differ. Make a few takes of each, save each job id before p
 the user star one.
 Final: send the starred take's own start frame (frame_images, first_frame) and its exact prompt to
 bytedance/seedance-2.0 at 16:9, 720p, 5 s. Seedance bills width x height x 24 x seconds / 1024
-video tokens at $0.000007 each, so 720p for 5 s is about $0.76. Ask before every final.
+video tokens at $0.000007 each, so 720p for 5 s is about $0.76.
 The API is async: POST /api/v1/videos, poll the polling_url until completed, then download
 /api/v1/videos/{id}/content?index=0 straight away (outputs expire after 24 hours).
 Read the key from OPENROUTER_API_KEY in .env and never hardcode it.

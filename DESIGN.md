@@ -9,7 +9,7 @@ The viewer (`src/app/viewer.html`) is the only screen.
 ## Screen: session
 
 - Goal: pick the draft take to finish, then compare the final with it.
-- Primary action: "Copy command" (copies `npm run final -- <session>`), shown once a take is starred. The page never spends money; the final is a confirmed CLI step.
+- Primary action: "Copy command" (copies `npm run final -- <session>`), shown once a take is starred. The page never calls OpenRouter; the final is a CLI step.
 - Decision order: session (select, only when there are two or more), then the takes, each with "Star take N".
 - Behind a step: model, length and resolution of the final are CLI flags, not page controls.
 - States:

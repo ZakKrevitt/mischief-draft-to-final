@@ -4,8 +4,8 @@
  *
  *   npm run view          http://localhost:4173  (PORT=5000 npm run view to change it)
  *
- * It only reads runs/ and writes the starred take. It never calls OpenRouter, so
- * nothing on the page can spend money; the final is a CLI step you confirm.
+ * It only reads runs/ and writes the starred take. It never calls OpenRouter;
+ * the final is a CLI step.
  */
 
 import { createReadStream, existsSync, statSync } from "node:fs";

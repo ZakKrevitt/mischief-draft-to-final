@@ -7,38 +7,23 @@
  *   npm run draft -- --session <name> --prompt "..."        more takes on an existing session
  *   npm run draft -- --session <name> --resume              finish takes an interrupted run left behind
  *   npm run star -- <session> <take>
- *   npm run final -- <session> [--take 3] [--model bytedance/seedance-2.0] [--duration 5] [--resolution 720p] [--no-audio] [--yes] [--again] [--max-usd 2]
+ *   npm run final -- <session> [--take 3] [--model bytedance/seedance-2.0] [--duration 5] [--resolution 720p] [--no-audio] [--again]
  *   npm run compare -- <session>
  *   npm run sessions
  *   npm run view                                             the viewer, http://localhost:4173
  */
 
 import { existsSync } from "node:fs";
-import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { DURATIONS, RESOLUTIONS, type Duration, type Resolution } from "../mischief.ts";
 import { parseFocus } from "./shots.ts";
-import { compare, draftTakes, finishTake, resumeTakes, type Confirm } from "./commands.ts";
+import { compare, draftTakes, finishTake, resumeTakes } from "./commands.ts";
 import type { FinalResolution } from "./seedance.ts";
-import { clipCost, createSession, listSessions, loadSession, saveSession, star, totals } from "./session.ts";
+import { createSession, listSessions, loadSession, saveSession, star, totals } from "./session.ts";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 
 const log = (line: string) => console.log(line);
-
-function confirmer(yes: boolean): Confirm {
-  return async (question) => {
-    if (yes) {
-      log(`${question} yes (--yes)`);
-      return true;
-    }
-    if (!process.stdin.isTTY) throw new Error(`${question}\nNo terminal to ask in. Pass --yes to confirm.`);
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
-    const answer = await rl.question(`${question} [y/N] `);
-    rl.close();
-    return /^y(es)?$/i.test(answer.trim());
-  };
-}
 
 async function main(argv: string[]) {
   const [command, ...rest] = argv;
@@ -59,9 +44,7 @@ async function main(argv: string[]) {
       model: { type: "string" },
       "no-audio": { type: "boolean", default: false },
       audio: { type: "boolean", default: false },
-      yes: { type: "boolean", short: "y", default: false },
       again: { type: "boolean", default: false },
-      "max-usd": { type: "string" },
     },
   });
 
@@ -88,7 +71,6 @@ async function main(argv: string[]) {
         ...(shots ? { shots: { focus: parseFocus(values.focus ?? "0.5,0.5") } } : {}),
         duration,
         resolution,
-        confirm: confirmer(values.yes),
         log,
       });
       const done = session.takes.filter((t) => t.state === "completed").length;
@@ -115,12 +97,10 @@ async function main(argv: string[]) {
         resolution: values.resolution as FinalResolution | undefined,
         audio: values["no-audio"] ? false : values.audio ? true : undefined,
         again: values.again,
-        maxUsd: values["max-usd"] === undefined ? undefined : Number(values["max-usd"]),
-        confirm: confirmer(values.yes),
         log,
       });
-      const cost = clipCost(final);
-      log(`Final saved to runs/${name}/${final.file}: $${cost}${final.costUsd == null ? " (estimated, not reported)" : ""}, ${final.wallTimeS} s.`);
+      const cost = final.costUsd ?? final.estimatedCostUsd;
+      log(`Final saved to runs/${name}/${final.file}: ${cost == null ? "cost not reported" : `$${cost}`}${final.costUsd == null && cost != null ? " (estimated, not reported)" : ""}, ${final.wallTimeS} s.`);
       log(`Next: npm run compare -- ${name}`);
       return;
     }
