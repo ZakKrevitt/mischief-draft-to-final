@@ -1,0 +1,287 @@
+/**
+ * The three steps, shared by the CLI and the test-run script:
+ *   draftTakes()  several mischief takes of one start frame (cheap, fast)
+ *   finishTake()  the starred take's start frame and prompt, sent to Seedance
+ *   compare()     the draft and the final side by side, with both costs
+ */
+
+import { execFileSync } from "node:child_process";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  createBudget,
+  download,
+  estimateCostUsd,
+  mapWithConcurrency,
+  poll,
+  submit,
+  MISCHIEF_MODEL,
+  type ClientOptions,
+  type Duration,
+  type Resolution,
+  type VideoJob,
+} from "../mischief.ts";
+import {
+  DEFAULT_FINAL_MODEL,
+  estimateFinalCostUsd,
+  submitFinal,
+  validateFinal,
+  type FinalResolution,
+} from "./seedance.ts";
+import {
+  clipCost,
+  saveSession,
+  sessionDir,
+  totals,
+  type Clip,
+  type Final,
+  type Session,
+  type Take,
+} from "./session.ts";
+
+export type Confirm = (question: string) => Promise<boolean>;
+export type Log = (line: string) => void;
+
+export interface DraftOptions {
+  prompts: string[];
+  /** Takes per prompt. */
+  takes: number;
+  duration: Duration;
+  resolution: Resolution;
+  confirm: Confirm;
+  log: Log;
+  client?: ClientOptions;
+}
+
+const usd = (n: number | null | undefined) => (n === null || n === undefined ? "unknown" : `$${n.toFixed(n < 0.1 ? 3 : 2)}`);
+
+/** Runs prompts x takes mischief drafts, 3 at a time, inside the spend guard. */
+export async function draftTakes(session: Session, opts: DraftOptions): Promise<Take[]> {
+  const prompts = opts.prompts.map((p) => p.trim()).filter(Boolean);
+  if (prompts.length === 0) throw new Error("mischief needs a motion prompt. Pass --prompt \"slow push in, leaves drifting\".");
+  if (!Number.isInteger(opts.takes) || opts.takes < 1) throw new Error("--takes must be a whole number, 1 or more.");
+
+  const each = estimateCostUsd(opts.duration, opts.resolution);
+  const count = prompts.length * opts.takes;
+  const budget = createBudget({ confirm: (planned) => opts.confirm(`Planned drafts cost about $${planned}. Go ahead?`) });
+  await budget.approve(each * count);
+  opts.log(`${count} draft take${count === 1 ? "" : "s"} in ${MISCHIEF_MODEL}, ${opts.duration} s at ${opts.resolution}, about ${usd(each * count)}`);
+
+  const first = Math.max(0, ...session.takes.map((t) => t.n)) + 1;
+  const planned: Take[] = prompts.flatMap((prompt, p) =>
+    Array.from({ length: opts.takes }, (_, i) => ({
+      n: first + p * opts.takes + i,
+      state: "submitted" as const,
+      prompt,
+      model: MISCHIEF_MODEL,
+      duration: opts.duration,
+      resolution: opts.resolution,
+      // The seed is not deterministic in mischief, but a different one per take keeps takes apart.
+      seed: Math.floor(Math.random() * 2 ** 31),
+      estimatedCostUsd: each,
+      at: new Date().toISOString(),
+    })),
+  );
+
+  const image = join(sessionDir(session.name), session.image);
+  const results = await mapWithConcurrency(planned, 3, async (take) => {
+    const hold = budget.reserve(each);
+    const started = Date.now();
+    try {
+      const job = await submit({ image, prompt: take.prompt, duration: opts.duration, resolution: opts.resolution, seed: take.seed }, opts.client);
+      take.jobId = job.id;
+      take.pollingUrl = job.polling_url;
+      session.takes.push(take);
+      await saveSession(session);
+      await finishClip(session, take, job, `take-${pad(take.n)}.mp4`, started, opts.client);
+      hold.settle(take.costUsd ?? null);
+      opts.log(`take ${take.n}: ${usd(clipCost(take))}, ${take.wallTimeS} s  ${take.prompt}`);
+    } catch (err) {
+      // A rejected submit is not billed; a job that started may have been, so keep its estimate.
+      if (take.jobId) hold.settle(null);
+      else hold.release();
+      take.state = "failed";
+      take.error = (err as Error).message;
+      if (!session.takes.includes(take)) session.takes.push(take);
+      await saveSession(session);
+      opts.log(`take ${take.n} failed: ${take.error}`);
+    }
+    return take;
+  });
+  session.takes.sort((a, b) => a.n - b.n);
+  await saveSession(session);
+  return results.map((r, i) => (r.status === "fulfilled" ? r.value : planned[i]!));
+}
+
+/** Picks up takes left in "submitted" by an interrupted run. Costs nothing new. */
+export async function resumeTakes(session: Session, log: Log, client?: ClientOptions): Promise<number> {
+  const open = session.takes.filter((t) => t.state === "submitted" && t.jobId && t.pollingUrl);
+  for (const take of open) {
+    try {
+      await finishClip(session, take, jobFrom(take), `take-${pad(take.n)}.mp4`, Date.now(), client);
+      log(`take ${take.n}: resumed, ${usd(clipCost(take))}`);
+    } catch (err) {
+      take.state = "failed";
+      take.error = (err as Error).message;
+      await saveSession(session);
+      log(`take ${take.n} failed: ${take.error}`);
+    }
+  }
+  return open.length;
+}
+
+export interface FinalOptions {
+  take?: number;
+  model?: string;
+  duration?: number;
+  resolution?: FinalResolution;
+  audio?: boolean;
+  /** Make a new final even if one is done. */
+  again?: boolean;
+  confirm: Confirm;
+  log: Log;
+  client?: ClientOptions;
+}
+
+/** Sends the starred take's start frame and prompt to Seedance. One paid call, after a yes. */
+export async function finishTake(session: Session, opts: FinalOptions): Promise<Final> {
+  // An interrupted final resumes its job instead of paying twice.
+  if (session.final?.state === "submitted" && session.final.jobId && session.final.pollingUrl) {
+    opts.log(`Resuming the final already submitted (job ${session.final.jobId}).`);
+    await finishClip(session, session.final, jobFrom(session.final), "final.mp4", Date.now(), { timeoutMs: 20 * 60_000, ...opts.client });
+    return session.final;
+  }
+  if (session.final?.state === "completed" && !opts.again) {
+    throw new Error(`Session ${session.name} already has a final (${usd(clipCost(session.final))}). Pass --again to pay for another.`);
+  }
+
+  const n = opts.take ?? session.starred;
+  if (n === null || n === undefined) throw new Error(`Star a take first: npm run star -- ${session.name} <take>, or use the viewer.`);
+  const take = session.takes.find((t) => t.n === n);
+  if (!take || take.state !== "completed") throw new Error(`Take ${n} is not a finished take in ${session.name}.`);
+
+  const model = opts.model ?? DEFAULT_FINAL_MODEL;
+  const duration = opts.duration ?? 5;
+  const resolution = opts.resolution ?? "720p";
+  const image = join(sessionDir(session.name), session.image);
+  validateFinal({ image, prompt: take.prompt, model, duration, resolution });
+
+  const estimate = estimateFinalCostUsd(model, duration, resolution);
+  const question = `Send take ${n} to ${model}, ${duration} s at ${resolution}, about ${usd(estimate)}?`;
+  opts.log(`prompt: ${take.prompt}`);
+  if (!(await opts.confirm(question))) throw new Error("Cancelled. Nothing was sent.");
+
+  const final: Final = {
+    state: "submitted",
+    fromTake: n,
+    prompt: take.prompt,
+    model,
+    duration,
+    resolution,
+    audio: opts.audio,
+    estimatedCostUsd: estimate,
+    at: new Date().toISOString(),
+  };
+  const started = Date.now();
+  let job: VideoJob;
+  try {
+    job = await submitFinal({ image, prompt: take.prompt, model, duration, resolution, audio: opts.audio }, opts.client);
+  } catch (err) {
+    final.state = "failed";
+    final.error = (err as Error).message;
+    session.final = final;
+    await saveSession(session);
+    throw err;
+  }
+  final.jobId = job.id;
+  final.pollingUrl = job.polling_url;
+  session.final = final;
+  await saveSession(session);
+  opts.log(`Submitted job ${job.id}. Seedance usually takes a few minutes.`);
+  try {
+    await finishClip(session, final, job, "final.mp4", started, { timeoutMs: 20 * 60_000, ...opts.client });
+  } catch (err) {
+    // A timeout leaves the job submitted so the next run resumes it; anything else is a failure.
+    if (!/Timed out/.test((err as Error).message)) {
+      final.state = "failed";
+      final.error = (err as Error).message;
+      await saveSession(session);
+    }
+    throw err;
+  }
+  return final;
+}
+
+/** Polls, downloads straight away (the URLs expire after 24 h), and records cost and time. */
+async function finishClip(session: Session, clip: Clip, job: VideoJob, file: string, started: number, client?: ClientOptions) {
+  const done = await poll(job, client);
+  const video = await download(done, client);
+  await writeFile(join(sessionDir(session.name), file), video);
+  clip.state = "completed";
+  clip.file = file;
+  clip.costUsd = typeof done.usage?.cost === "number" ? done.usage.cost : null;
+  clip.wallTimeS = Math.round((Date.now() - started) / 100) / 10;
+  delete clip.pollingUrl;
+  await saveSession(session);
+}
+
+function jobFrom(clip: Clip): VideoJob {
+  return { id: clip.jobId!, polling_url: clip.pollingUrl!, status: "pending" };
+}
+
+/**
+ * Writes media/<name>-draft-vs-final.mp4 and .gif: the starred draft on the left,
+ * the final on the right, each labelled with its model and cost. Needs ffmpeg.
+ */
+export async function compare(session: Session, log: Log, mediaDir = "media"): Promise<{ mp4: string; gif: string }> {
+  const final = session.final;
+  if (!final || final.state !== "completed" || !final.file) throw new Error(`Session ${session.name} has no finished final yet. Run npm run final -- ${session.name}.`);
+  const draft = session.takes.find((t) => t.n === final.fromTake);
+  if (!draft?.file) throw new Error(`The draft take ${final.fromTake} is missing.`);
+
+  await mkdir(mediaDir, { recursive: true });
+  const dir = sessionDir(session.name);
+  const mp4 = join(mediaDir, `${session.name}-draft-vs-final.mp4`);
+  const gif = join(mediaDir, `${session.name}-draft-vs-final.gif`);
+  const left = `Draft, mischief, ${usd(clipCost(draft))}`;
+  const right = `Final, ${final.model.replace(/^bytedance\//, "")}, ${usd(clipCost(final))}`;
+
+  const side = (label: string) =>
+    `scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=24,setsar=1,tpad=stop_mode=clone:stop_duration=30` +
+    (label ? `,drawtext=text='${label.replace(/[':\\%]/g, "")}':x=16:y=h-th-16:fontsize=20:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=8` : "");
+  const graph = (labels: boolean) =>
+    `[0:v]${side(labels ? left : "")}[a];[1:v]${side(labels ? right : "")}[b];[a][b]hstack=inputs=2,trim=duration=${Math.max(draft.duration, final.duration)}[v]`;
+
+  const run = (labels: boolean) =>
+    execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-i", join(dir, draft.file!), "-i", join(dir, final.file!),
+      "-filter_complex", graph(labels), "-map", "[v]", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4]);
+  try {
+    run(true);
+  } catch {
+    // Some ffmpeg builds lack drawtext (no fontconfig). The costs are still in the log and README.
+    log("ffmpeg has no drawtext here, so the labels are left off the video.");
+    run(false);
+  }
+  execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-i", mp4, "-vf",
+    "fps=10,scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=sierra2_4a",
+    "-loop", "0", gif]);
+
+  const t = totals(session);
+  await appendFile(join(mediaDir, "runs.jsonl"), JSON.stringify({
+    at: new Date().toISOString(),
+    session: session.name,
+    prompt: final.prompt,
+    takes: session.takes.length,
+    starred: final.fromTake,
+    draft: { model: draft.model, duration: draft.duration, resolution: draft.resolution, cost_usd: draft.costUsd ?? null, wall_time_s: draft.wallTimeS },
+    final: { model: final.model, duration: final.duration, resolution: final.resolution, cost_usd: final.costUsd ?? null, wall_time_s: final.wallTimeS },
+    all_drafts_usd: t.draftsUsd,
+    total_usd: t.totalUsd,
+    output: gif,
+  }) + "\n");
+  log(`${left}  |  ${right}`);
+  log(`all ${session.takes.length} drafts ${usd(t.draftsUsd)}, total with final ${usd(t.totalUsd)}`);
+  return { mp4, gif };
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
