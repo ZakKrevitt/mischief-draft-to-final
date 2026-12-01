@@ -24,6 +24,7 @@ import { createSession, listSessions, loadSession, saveSession, star, totals } f
 if (existsSync(".env")) process.loadEnvFile(".env");
 
 const log = (line: string) => console.log(line);
+const money = (usd: number | null) => (usd === null ? "cost unknown" : `$${usd}`);
 
 async function main(argv: string[]) {
   const [command, ...rest] = argv;
@@ -74,7 +75,7 @@ async function main(argv: string[]) {
         log,
       });
       const done = session.takes.filter((t) => t.state === "completed").length;
-      log(`\n${done} finished take${done === 1 ? "" : "s"} in runs/${session.name}, drafts so far $${totals(session).draftsUsd}.`);
+      log(`\n${done} finished take${done === 1 ? "" : "s"} in runs/${session.name}, drafts so far ${money(totals(session).draftsUsd)}.`);
       log(`Next: npm run view, star the best take, then npm run final -- ${session.name}`);
       return;
     }
@@ -118,7 +119,7 @@ async function main(argv: string[]) {
         const t = totals(s);
         const done = s.takes.filter((x) => x.state === "completed").length;
         const final = s.final ? `final ${s.final.state}` : s.starred ? `take ${s.starred} starred` : "no star yet";
-        log(`${s.name}  ${done} takes, ${final}, $${t.totalUsd}`);
+        log(`${s.name}  ${done} takes, ${final}, ${money(t.totalUsd)}`);
       }
       return;
     }

@@ -146,7 +146,7 @@ Request body `submitFinal` sends:
 ## Extending
 
 - Put kit code in `src/app/`. The viewer never calls OpenRouter; keep paid actions in the CLI.
-- To add a final model, add it to `SEEDANCE_MODELS` with its durations, resolutions and per-token rates from `GET /api/v1/videos/models`. A model not in the table still works, with the cost shown as unknown until the job reports it.
+- To add a final model, add it to `SEEDANCE_MODELS` with its durations, resolutions and per-token rates from `GET /api/v1/videos/models`. A model not in the table still works, with the cost shown as unknown until the job reports it. If it never reports one, the final and every total that includes it (CLI, viewer, `compare` label, `runs.jsonl`) stay unknown, never $0.
 - Run `npm test` (offline, fetch is faked, about 2 s) and `npm run typecheck` before pushing.
 
 ## What broke or surprised

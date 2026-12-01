@@ -32,7 +32,7 @@ before(() => {
 interface Call { method: string; url: string; body?: any }
 
 /** A fake OpenRouter video API. Every submit gets its own job id. */
-function fakeOpenRouter(opts: { failSubmit?: (body: any) => number | undefined; cost?: (model: string) => number; video?: () => Uint8Array } = {}) {
+function fakeOpenRouter(opts: { failSubmit?: (body: any) => number | undefined; cost?: (model: string) => number | null; video?: () => Uint8Array } = {}) {
   const calls: Call[] = [];
   const jobs = new Map<string, { model: string; polls: number }>();
   let next = 0;
@@ -52,11 +52,13 @@ function fakeOpenRouter(opts: { failSubmit?: (body: any) => number | undefined; 
     if (!jobs.has(id)) jobs.set(id, { model: "bytedance/seedance-2.0", polls: 0 }); // a job from an earlier run
     const job = jobs.get(id)!;
     const status = job.polls++ === 0 ? "in_progress" : "completed";
+    // A cost function that returns null means the provider reported no cost.
+    const cost = opts.cost ? opts.cost(job.model) : job.model.startsWith("tbc/") ? 0.025 : 0.756;
     return Response.json({
       id,
       polling_url: `/api/v1/videos/${id}`,
       status,
-      ...(status === "completed" ? { usage: { cost: opts.cost?.(job.model) ?? (job.model.startsWith("tbc/") ? 0.025 : 0.756) } } : {}),
+      ...(status === "completed" && cost !== null ? { usage: { cost } } : {}),
     });
   }) as typeof fetch;
   return calls;
@@ -301,6 +303,19 @@ test("a model with no price on file runs and records the reported cost", async (
   assert.equal(final.estimatedCostUsd, null);
   assert.equal(final.costUsd, 1.25);
   assert.equal(sessions.totals(session).finalUsd, 1.25);
+});
+
+test("an unpriced final that reports no cost shows as unknown, never as $0", async () => {
+  const session = await draftedSession("final-unknown");
+  sessions.star(session, 1);
+  fakeOpenRouter({ cost: (m) => (m.startsWith("tbc/") ? 0.025 : null) });
+  const final = await commands.finishTake(session, { model: "bytedance/seedance-9-ultra", log: quiet, client: fast });
+  assert.equal(final.state, "completed");
+  assert.equal(sessions.clipCost(final), null);
+  const t = sessions.totals(session);
+  assert.equal(t.finalUsd, null);
+  assert.equal(t.totalUsd, null);
+  assert.equal(typeof t.draftsUsd, "number", "the drafts are still known");
 });
 
 test("a draft whose submit may have been billed is counted at its estimate", async () => {
