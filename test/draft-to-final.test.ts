@@ -244,6 +244,12 @@ test("viewer lists sessions, stars a take and refuses paths outside runs/", asyn
     assert.equal((await call("POST", "/api/sessions/viewer/star", { take: 1 }, { "Content-Type": "text/plain" })).status, 415);
     assert.equal((await sessions.loadSession("viewer")).starred, 2);
     assert.equal((await call("POST", "/api/sessions/viewer/star", { take: 1 }, { Origin: base })).status, 200);
+    assert.equal((await call("POST", "/api/sessions/viewer/star", { take: 1 }, { Origin: "http://localhost:3000" })).status, 403);
+    assert.equal((await call("POST", "/api/sessions/viewer/star", { take: 1 }, { "Content-Type": "application/json-patch+json" })).status, 415);
+    const tail = await call("GET", "/files/viewer/take-01.mp4", undefined, { Range: "bytes=-2" });
+    assert.equal(tail.status, 206);
+    assert.equal(tail.body.length, 2);
+    assert.equal((await call("GET", "/files/viewer/take-01.mp4", undefined, { Range: "bytes=99-" })).status, 416);
   } finally {
     server.close();
   }
@@ -256,4 +262,58 @@ test("labelPng draws a valid PNG sized to the text", async () => {
   const view = new DataView(png.buffer, png.byteOffset);
   assert.equal(view.getUint32(16), 12 * 12 - 2 + 16); // 12 glyphs of 6 columns at scale 2, minus the last gap, plus padding
   assert.equal(view.getUint32(20), 7 * 2 + 16);
+});
+
+test("a final whose submit may have been billed stays counted and needs --again", async () => {
+  const session = await draftedSession("final-5xx");
+  sessions.star(session, 1);
+  fakeOpenRouter({ failSubmit: (b) => (b.model.startsWith("bytedance/") ? 503 : undefined) });
+  await assert.rejects(commands.finishTake(session, { confirm: yes, log: quiet, client: fast }), /503/);
+  assert.equal(session.final!.state, "failed");
+  assert.equal(session.final!.billing, "may_be_billed");
+  assert.equal(sessions.totals(session).finalUsd, 0.756);
+  const calls = fakeOpenRouter();
+  await assert.rejects(commands.finishTake(session, { confirm: yes, log: quiet, client: fast }), /may have been charged.*--again/);
+  assert.equal(calls.length, 0);
+  let asked = "";
+  await commands.finishTake(session, { again: true, confirm: async (q) => ((asked = q), true), log: quiet, client: fast });
+  assert.match(asked, /may already have been charged/);
+  assert.equal(session.pastFinals!.length, 1);
+  assert.equal(session.final!.file, "final-2.mp4");
+  assert.equal(sessions.totals(session).finalUsd, 1.512);
+});
+
+test("a refused final submit is free to retry", async () => {
+  const session = await draftedSession("final-4xx");
+  sessions.star(session, 1);
+  fakeOpenRouter({ failSubmit: (b) => (b.model.startsWith("bytedance/") ? 400 : undefined) });
+  await assert.rejects(commands.finishTake(session, { confirm: yes, log: quiet, client: fast }), /400/);
+  assert.equal(session.final!.billing, "not_billed");
+  assert.equal(sessions.totals(session).finalUsd, 0);
+  fakeOpenRouter();
+  const final = await commands.finishTake(session, { confirm: yes, log: quiet, client: fast });
+  assert.equal(final.state, "completed");
+});
+
+test("the final is held to the $20 hard stop and an unpriced model needs --max-usd", async () => {
+  const session = await draftedSession("final-cap");
+  sessions.star(session, 1);
+  const calls = fakeOpenRouter();
+  const model = "bytedance/seedance-9-ultra";
+  await assert.rejects(commands.finishTake(session, { model, confirm: yes, log: quiet, client: fast }), /--max-usd/);
+  await assert.rejects(commands.finishTake(session, { model, maxUsd: 25, confirm: yes, log: quiet, client: fast }), /hard stop/);
+  assert.equal(calls.length, 0);
+  let asked = "";
+  await commands.finishTake(session, { model, maxUsd: 3, confirm: async (q) => ((asked = q), true), log: quiet, client: fast });
+  assert.match(asked, /up to \$3\.00 \(no price on file\)/);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 1);
+});
+
+test("a draft whose submit may have been billed is counted at its estimate", async () => {
+  let posts = 0;
+  fakeOpenRouter({ failSubmit: () => (++posts === 2 ? 503 : undefined) });
+  const session = await sessions.createSession(IMAGE, "draft-5xx");
+  await commands.draftTakes(session, { prompts: ["x"], takes: 3, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast });
+  assert.equal(session.takes.filter((t) => t.billing === "may_be_billed").length, 1);
+  assert.equal(sessions.totals(session).draftsUsd, 0.075);
 });

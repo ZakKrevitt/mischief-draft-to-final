@@ -109,7 +109,7 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
       opts.log(`take ${take.n}: ${usd(clipCost(take))}, ${take.wallTimeS} s  ${take.prompt}`);
     } catch (err) {
       // The client knows what may have been billed: a 4xx is free, a 5xx or a poll error may not be.
-      hold.fail(err);
+      take.billing = hold.fail(err);
       if (!session.takes.includes(take)) session.takes.push(take);
       if (resumableJob(err)) {
         // The job exists; polling or the download broke. Keep it submitted so --resume finishes it for free.
@@ -155,8 +155,10 @@ export interface FinalOptions {
   duration?: number;
   resolution?: FinalResolution;
   audio?: boolean;
-  /** Make a new final even if one is done. */
+  /** Make a new final even if one is done, or after a failure that may have been charged. */
   again?: boolean;
+  /** Spending cap for a model not in the price table, whose cost cannot be estimated. */
+  maxUsd?: number;
   confirm: Confirm;
   log: Log;
   client?: ClientOptions;
@@ -167,11 +169,18 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   // An interrupted final resumes its job instead of paying twice.
   if (session.final?.state === "submitted" && session.final.jobId && session.final.pollingUrl) {
     opts.log(`Resuming the final already submitted (job ${session.final.jobId}).`);
-    await finishClip(session, session.final, jobFrom(session.final), "final.mp4", Date.now(), { timeoutMs: 20 * 60_000, ...opts.client });
+    const file = session.pastFinals?.length ? `final-${session.pastFinals.length + 1}.mp4` : "final.mp4";
+    await finishClip(session, session.final, jobFrom(session.final), file, Date.now(), { timeoutMs: 20 * 60_000, ...opts.client });
     return session.final;
   }
   if (session.final?.state === "completed" && !opts.again) {
     throw new Error(`Session ${session.name} already has a final (${usd(clipCost(session.final))}). Pass --again to pay for another.`);
+  }
+  if (session.final?.state === "failed" && session.final.billing === "may_be_billed" && !opts.again) {
+    throw new Error(
+      `The last final failed on submit (${session.final.error}) and may have been charged, about ${usd(session.final.estimatedCostUsd)}. ` +
+        "Check https://openrouter.ai/activity, then pass --again to send another.",
+    );
   }
 
   const n = opts.take ?? session.starred;
@@ -185,10 +194,28 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   const image = join(sessionDir(session.name), session.image);
   validateFinal({ image, prompt: take.prompt, model, duration, resolution });
 
-  const estimate = estimateFinalCostUsd(model, duration, resolution);
-  const question = `Send take ${n} to ${model}, ${duration} s at ${resolution}, about ${usd(estimate)}?`;
+  const known = estimateFinalCostUsd(model, duration, resolution);
+  if (known === null && opts.maxUsd === undefined) {
+    throw new Error(`${model} is not in the price table, so its cost is unknown. Pass --max-usd <amount> to cap it, or use a model listed in src/app/seedance.ts.`);
+  }
+  if (opts.maxUsd !== undefined && !(opts.maxUsd > 0)) throw new Error("--max-usd must be a positive amount.");
+  // Budget against the estimate, or the cap when the model has no price.
+  const estimate = known ?? opts.maxUsd!;
+  // The same spend guard as the drafts: the $20 hard stop applies before anything is asked or sent.
+  // Its $5 question is covered by the explicit question below, which names the cost.
+  const budget = createBudget({ confirm: () => true });
+  const batch = await budget.approve(estimate);
+  const earlier = session.final?.state === "failed" && session.final.billing === "may_be_billed" ? " The last attempt may already have been charged." : "";
+  const question = `Send take ${n} to ${model}, ${duration} s at ${resolution}, ${known === null ? `up to ${usd(estimate)} (no price on file)` : `about ${usd(estimate)}`}?${earlier}`;
   opts.log(`prompt: ${take.prompt}`);
-  if (!(await opts.confirm(question))) throw new Error("Cancelled. Nothing was sent.");
+  if (!(await opts.confirm(question))) {
+    batch.close();
+    throw new Error("Cancelled. Nothing was sent.");
+  }
+  const hold = budget.reserve(estimate, batch);
+  // Keep earlier finals, so --again never drops a cost from the totals.
+  if (session.final) (session.pastFinals ??= []).push(session.final);
+  const file = session.pastFinals?.length ? `final-${session.pastFinals.length + 1}.mp4` : "final.mp4";
 
   const final: Final = {
     state: "submitted",
@@ -198,6 +225,7 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
     duration,
     resolution,
     audio: opts.audio,
+    // For a model with no price this is the --max-usd cap: an upper bound, so totals never undercount.
     estimatedCostUsd: estimate,
     at: new Date().toISOString(),
   };
@@ -208,7 +236,9 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   } catch (err) {
     final.state = "failed";
     final.error = (err as Error).message;
+    final.billing = hold.fail(err);
     session.final = final;
+    batch.close();
     await saveSession(session);
     throw err;
   }
@@ -218,15 +248,19 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   await saveSession(session);
   opts.log(`Submitted job ${job.id}. Seedance usually takes a few minutes.`);
   try {
-    await finishClip(session, final, job, "final.mp4", started, { timeoutMs: 20 * 60_000, ...opts.client });
+    await finishClip(session, final, job, file, started, { timeoutMs: 20 * 60_000, ...opts.client });
+    hold.settle(final.costUsd ?? null);
   } catch (err) {
     // A poll or download error leaves the job submitted so the next run resumes it; a failed job is final.
     if (!resumableJob(err)) {
       final.state = "failed";
       final.error = (err as Error).message;
+      final.billing = hold.fail(err);
       await saveSession(session);
     }
     throw err;
+  } finally {
+    batch.close();
   }
   return final;
 }

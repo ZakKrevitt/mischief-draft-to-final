@@ -5,7 +5,7 @@
  *   npm run draft -- --session <name> --prompt "..."        more takes on an existing session
  *   npm run draft -- --session <name> --resume              finish takes an interrupted run left behind
  *   npm run star -- <session> <take>
- *   npm run final -- <session> [--take 3] [--model bytedance/seedance-2.0] [--duration 5] [--resolution 720p] [--no-audio] [--yes] [--again]
+ *   npm run final -- <session> [--take 3] [--model bytedance/seedance-2.0] [--duration 5] [--resolution 720p] [--no-audio] [--yes] [--again] [--max-usd 2]
  *   npm run compare -- <session>
  *   npm run sessions
  *   npm run view                                             the viewer, http://localhost:4173
@@ -56,6 +56,7 @@ async function main(argv: string[]) {
       audio: { type: "boolean", default: false },
       yes: { type: "boolean", short: "y", default: false },
       again: { type: "boolean", default: false },
+      "max-usd": { type: "string" },
     },
   });
 
@@ -103,6 +104,7 @@ async function main(argv: string[]) {
         resolution: values.resolution as FinalResolution | undefined,
         audio: values["no-audio"] ? false : values.audio ? true : undefined,
         again: values.again,
+        maxUsd: values["max-usd"] === undefined ? undefined : Number(values["max-usd"]),
         confirm: confirmer(values.yes),
         log,
       });

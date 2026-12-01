@@ -33,8 +33,10 @@ export function handler(runsDir = RUNS_DIR) {
       // Only this machine's browser, through localhost, may talk to the viewer. This blocks
       // DNS-rebinding (a foreign Host) and other sites posting to it (a foreign Origin).
       if (!isLocalHost(req.headers.host)) return json(res, 403, { error: "The viewer only answers on localhost." });
-      if (req.headers.origin !== undefined && !isLocalOrigin(req.headers.origin)) return json(res, 403, { error: "Requests from other sites are refused." });
-      if (req.method === "POST" && !/^application\/json\b/i.test(req.headers["content-type"] ?? "")) {
+      if (req.headers.origin !== undefined && !isOwnOrigin(req.headers.origin, req.headers.host!)) {
+        return json(res, 403, { error: "Requests from other sites are refused." });
+      }
+      if (req.method === "POST" && !/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "")) {
         return json(res, 415, { error: "Send application/json." });
       }
       const url = new URL(req.url ?? "/", "http://localhost");
@@ -71,10 +73,12 @@ function isLocalHost(host: string | undefined): boolean {
   return LOCAL_NAMES.has(host.replace(/:\d+$/, "").toLowerCase());
 }
 
-function isLocalOrigin(origin: string): boolean {
+/** The viewer's own page: http, a local name, and the same port the request came in on. */
+function isOwnOrigin(origin: string, host: string): boolean {
   try {
     const u = new URL(origin);
-    return u.protocol === "http:" && isLocalHost(u.host);
+    const port = (h: string) => h.match(/:(\d+)$/)?.[1] ?? "80";
+    return u.protocol === "http:" && isLocalHost(u.host) && port(u.host) === port(host);
   } catch {
     return false;
   }
@@ -84,10 +88,16 @@ function isLocalOrigin(origin: string): boolean {
 function sendFile(req: IncomingMessage, res: ServerResponse, file: string) {
   const size = statSync(file).size;
   const type = TYPES[extname(file).toLowerCase()] ?? "application/octet-stream";
-  const range = req.headers.range?.match(/bytes=(\d*)-(\d*)/);
-  if (range) {
-    const start = range[1] ? Number(range[1]) : 0;
-    const end = range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+  const range = req.headers.range?.match(/^bytes=(\d*)-(\d*)$/);
+  if (range && (range[1] || range[2])) {
+    // "bytes=-500" is the last 500 bytes; a start past the end is unsatisfiable.
+    const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    if (start >= size || start > end) {
+      res.writeHead(416, { "Content-Range": `bytes */${size}` });
+      res.end();
+      return;
+    }
     res.writeHead(206, { "Content-Type": type, "Content-Range": `bytes ${start}-${end}/${size}`, "Accept-Ranges": "bytes", "Content-Length": end - start + 1 });
     createReadStream(file, { start, end }).pipe(res);
     return;

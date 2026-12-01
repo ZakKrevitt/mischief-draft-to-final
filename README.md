@@ -55,10 +55,12 @@ npm run compare -- riviera  # media/riviera-draft-vs-final.gif and .mp4
 | `npm run draft -- --session <name> --prompt "..."` | More takes on an existing session | same |
 | `npm run draft -- --session <name> --resume` | Finishes takes an interrupted run left behind, without paying again | nothing |
 | `npm run star -- <session> <take>` | Stars a take (the viewer does the same) | nothing |
-| `npm run final -- <session>` | Sends the starred take to Seedance after a yes. `--model`, `--duration 4` to `15`, `--resolution 480p`, `720p` or `1080p`, `--no-audio`, `--yes` to skip the question, `--again` for a second final | about $0.76 at the defaults |
+| `npm run final -- <session>` | Sends the starred take to Seedance after a yes. `--model`, `--duration 4` to `15`, `--resolution 480p`, `720p` or `1080p`, `--no-audio`, `--yes` to skip the question, `--again` for a second final (earlier finals stay counted), `--max-usd` for a model with no price on file | about $0.76 at the defaults |
 | `npm run compare -- <session>` | Writes the draft and final side by side, labelled with both costs, to `media/` | nothing |
 | `npm run sessions` | Lists sessions with their totals | nothing |
 | `npm run view` | The viewer on http://localhost:4173. It never calls OpenRouter, so nothing on the page spends money | nothing |
+
+The spend guard ($5 question, $20 hard stop) counts one command at a time, not a session or a day. Every final asks first and is held to the same $20 stop; a model with no price on file needs `--max-usd`.
 
 Sessions live in `runs/<name>/` (git ignores it): the start frame, every take, the final and `session.json`. If a run is cut off, the job ids are already saved: `final` resumes its job on the next run, and `draft --resume` finishes open takes.
 

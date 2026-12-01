@@ -6,7 +6,8 @@
  * Each take and the final move through one explicit state:
  *   submitted  the job id is saved; the clip is not downloaded yet
  *   completed  the MP4 is on disk and the cost is known
- *   failed     the job failed or was rejected; error says why
+ *   failed     the job failed or was rejected; error says why, and billing says
+ *              whether it may still have cost money (a 5xx or network error on submit)
  * The job id is written before polling starts, so an interrupted run resumes
  * the same job instead of paying for a second one.
  */
@@ -31,6 +32,8 @@ export interface Clip {
   estimatedCostUsd: number | null;
   wallTimeS?: number;
   error?: string;
+  /** Set on failure: whether OpenRouter may have charged for it (billingOutcome from the client). */
+  billing?: "not_billed" | "may_be_billed";
   at: string;
 }
 
@@ -52,6 +55,8 @@ export interface Session {
   takes: Take[];
   starred: number | null;
   final: Final | null;
+  /** Earlier finals, kept when --again makes a new one, so their cost stays counted. */
+  pastFinals?: Final[];
 }
 
 export const RUNS_DIR = process.env.MISCHIEF_RUNS_DIR ?? "runs";
@@ -126,9 +131,21 @@ export function star(session: Session, n: number): Session {
 /** Real cost where reported, the estimate otherwise. */
 export const clipCost = (c: Clip): number => c.costUsd ?? c.estimatedCostUsd ?? 0;
 
+/**
+ * What a clip has cost or may have cost: the real cost once completed, the estimate
+ * while submitted or when a failure may have been billed, nothing when it was not.
+ */
+export function spentUsd(c: Clip): number {
+  if (c.state === "completed") return clipCost(c);
+  if (c.state === "submitted") return c.estimatedCostUsd ?? 0;
+  return c.billing === "may_be_billed" ? c.estimatedCostUsd ?? 0 : 0;
+}
+
+/** Drafts, every final (including earlier ones replaced with --again), and the sum. */
 export function totals(session: Session) {
-  const drafts = session.takes.filter((t) => t.state === "completed").reduce((sum, t) => sum + clipCost(t), 0);
-  const final = session.final?.state === "completed" ? clipCost(session.final) : 0;
+  const drafts = session.takes.reduce((sum, t) => sum + spentUsd(t), 0);
+  const finals = [...(session.pastFinals ?? []), ...(session.final ? [session.final] : [])];
+  const final = finals.reduce((sum, f) => sum + spentUsd(f), 0);
   return { draftsUsd: round(drafts), finalUsd: round(final), totalUsd: round(drafts + final) };
 }
 
