@@ -4,7 +4,9 @@ Try a shot cheaply in [tbc/mischief-1](https://openrouter.ai/tbc/mischief-1) as 
 
 ![Draft in mischief vs final in Seedance](media/riviera-draft-vs-final.gif)
 
-Real run: 6 drafts in mischief for $0.15 (the starred take 6 was $0.025), then one Seedance 2.0 final at 720p for $0.76 in 146 s. $0.91 in all.
+Real run: a 4K start image for $0.24, 6 drafts in mischief for $0.15 (wide, medium and close-up, 2 each; the starred close-up take 5 was $0.025), then one Seedance 2.0 final at 720p for $0.76 in 142 s. $1.15 in all.
+
+![Wide, medium and close-up drafts from one prompt](media/riviera-shots.jpg)
 
 ## Copy for AI
 
