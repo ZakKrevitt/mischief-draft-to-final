@@ -6,6 +6,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -24,7 +25,7 @@ import {
   type VideoJob,
 } from "../mischief.ts";
 import { labelPng } from "./label.ts";
-import { cropStart, imageSize, planShots, shotLabel, type ShotName } from "./shots.ts";
+import { cropStart, imageSize, planShots, shotLabel, type ShotName, type Size } from "./shots.ts";
 import {
   DEFAULT_FINAL_MODEL,
   estimateFinalCostUsd,
@@ -73,24 +74,33 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
 
   // What to draft: one variant per shot (its own start frame and camera line), or each prompt as given.
   const dir = sessionDir(session.name);
+  // What to draft: one variant per shot (its own start frame and camera line), or each prompt as given.
+  // Crops are planned here but written only after the spend is approved, each under a new name,
+  // so a declined run or a second run with another --focus never changes the frame of an earlier take.
   let variants: { prompt: string; image: string; shot?: ShotName }[] = prompts.map((prompt) => ({ prompt, image: session.image }));
+  const crops: { file: string; crop: Size }[] = [];
   if (opts.shots) {
-    const source = join(dir, session.image);
-    const { plans, notes } = planShots(imageSize(source), prompts[0]!);
+    const { plans, notes } = planShots(imageSize(join(dir, session.image)), prompts[0]!);
     notes.forEach((n) => opts.log(n));
-    variants = plans.map(({ shot, zoom, crop, prompt }) => {
-      if (zoom === 1) return { prompt, image: session.image, shot: shot.name };
-      const image = `start-${shot.name}.jpg`;
-      cropStart(source, join(dir, image), crop, opts.shots!.focus);
-      opts.log(`${shot.label}: ${zoom}x crop, ${crop.width}x${crop.height} real pixels`);
-      return { prompt, image, shot: shot.name };
-    });
+    const files = new Map<ShotName, string>();
+    for (const p of plans) {
+      if (p.frame !== p.shot.name) continue;
+      if (p.zoom === 1) files.set(p.shot.name, session.image);
+      else {
+        const file = freshName(dir, `start-${p.shot.name}`);
+        files.set(p.shot.name, file);
+        crops.push({ file, crop: p.crop });
+        opts.log(`${p.shot.label}: ${p.zoom}x crop, ${p.crop.width}x${p.crop.height} real pixels`);
+      }
+    }
+    variants = plans.map((p) => ({ prompt: p.prompt, image: files.get(p.frame)!, shot: p.shot.name }));
   }
 
   const each = estimateCostUsd(opts.duration, opts.resolution);
   const count = variants.length * opts.takes;
   const budget = createBudget({ confirm: (planned) => opts.confirm(`Planned drafts cost about $${planned}. Go ahead?`) });
   const batch = await budget.approve(each * count);
+  for (const c of crops) cropStart(join(dir, session.image), join(dir, c.file), c.crop, opts.shots!.focus);
   const guard = createBatchGuard();
   opts.log(`${count} draft take${count === 1 ? "" : "s"} in ${MISCHIEF_MODEL}, ${opts.duration} s at ${opts.resolution}, about ${usd(each * count)}`);
 
@@ -362,3 +372,11 @@ export async function compare(session: Session, log: Log, mediaDir = "media"): P
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
+
+/** start-close.jpg, or start-close-2.jpg and on if that name is taken: a crop is never overwritten. */
+function freshName(dir: string, base: string): string {
+  for (let i = 1; ; i++) {
+    const name = i === 1 ? `${base}.jpg` : `${base}-${i}.jpg`;
+    if (!existsSync(join(dir, name))) return name;
+  }
+}

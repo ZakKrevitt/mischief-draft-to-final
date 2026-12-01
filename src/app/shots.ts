@@ -11,8 +11,8 @@
  * Crops never upscale. A crop must hold at least 1280x720 real pixels, so the 720p
  * final is as sharp as the wide one. A 3x close-up needs a source about 3840 wide.
  * When the source is too small for a shot, its zoom is capped; when the cap leaves it
- * too close to the wide shot to read as different, that shot starts from the full
- * frame and the prompt asks the camera to push in instead.
+ * too close to the previous shot to read as different, that shot starts from the
+ * previous shot's frame and the prompt asks the camera to push in instead.
  */
 
 import { execFileSync } from "node:child_process";
@@ -27,7 +27,7 @@ export interface Shot {
   zoom: number;
   /** Camera direction put in front of the base prompt when the shot has its own crop. */
   camera: string;
-  /** Camera direction used instead when the source is too small to crop: a move from the full frame. */
+  /** Camera direction used instead when the source is too small to crop: a move in from the previous shot's frame. */
   push: string;
 }
 
@@ -44,14 +44,14 @@ export const SHOTS: readonly Shot[] = [
     label: "Medium",
     zoom: 1.8,
     camera: "Medium shot on the subject; the camera tracks alongside at the same pace.",
-    push: "The camera pushes in from the wide view to a medium shot on the subject, then tracks alongside.",
+    push: "The camera pushes in to a medium shot on the subject, then tracks alongside.",
   },
   {
     name: "close",
     label: "Close-up",
     zoom: 3,
     camera: "Close-up on the subject with a shallow depth of field; the camera pushes in gently.",
-    push: "The camera pushes in steadily from the wide view to a close-up of the subject, shallow depth of field.",
+    push: "The camera pushes in steadily to a close-up of the subject, shallow depth of field.",
   },
 ];
 
@@ -91,39 +91,50 @@ export interface ShotPlan {
   zoom: number;
   /** Real pixels in the crop before it is scaled to 1280x720. */
   crop: Size;
+  /**
+   * Which shot's start frame this shot uses: its own name when it gets its own crop (or is
+   * the wide shot), otherwise the closest earlier shot, with the camera pushing in from there.
+   */
+  frame: ShotName;
   prompt: string;
 }
 
 /**
  * Works out each shot for a source image: its zoom (capped so the crop keeps 1280x720
- * real pixels), the crop size, and the prompt. Returns notes on any shot that was
- * capped or fell back to a camera move.
+ * real pixels), the crop size, and the prompt. A shot whose zoom is not clearly past
+ * the previous shot's (MIN_DISTINCT_ZOOM times) would look the same, so it starts
+ * from that shot's frame and the camera pushes in instead. Returns notes on any shot
+ * that was capped or fell back to a camera move.
  */
 export function planShots(source: Size, base: string): { plans: ShotPlan[]; notes: string[] } {
   const full = frame16x9(source);
-  const cap = maxZoom(source);
+  const cap = Math.max(1, maxZoom(source));
   const notes: string[] = [];
-  const plans = SHOTS.map((shot): ShotPlan => {
-    let zoom = Math.min(shot.zoom, Math.max(1, cap));
-    if (shot.zoom > 1 && zoom < MIN_DISTINCT_ZOOM) {
+  const plans: ShotPlan[] = [];
+  for (const shot of SHOTS) {
+    const prev = [...plans].reverse().find((p) => p.frame === p.shot.name);
+    if (!prev) {
+      plans.push({ shot, zoom: 1, crop: full, frame: shot.name, prompt: `${shot.camera} ${base.trim()}` });
+      continue;
+    }
+    const wanted = Math.min(shot.zoom, cap);
+    if (wanted < prev.zoom * MIN_DISTINCT_ZOOM) {
       notes.push(
         `${shot.label}: the start image is ${source.width}x${source.height}, too small to crop ${shot.zoom}x and keep ${MIN_CROP.width}x${MIN_CROP.height} pixels ` +
-          `(needs about ${Math.ceil(shot.zoom * MIN_CROP.width)} wide). It starts from the full frame and the camera pushes in instead.`,
+          `(needs about ${Math.ceil(shot.zoom * MIN_CROP.width)} wide). It starts from the ${prev.shot.label.toLowerCase()} frame and the camera pushes in instead.`,
       );
-      return { shot, zoom: 1, crop: full, prompt: `${shot.push} ${base.trim()}` };
+      plans.push({ shot, zoom: prev.zoom, crop: prev.crop, frame: prev.shot.name, prompt: `${shot.push} ${base.trim()}` });
+      continue;
     }
-    if (zoom === 1) return { shot, zoom, crop: full, prompt: `${shot.camera} ${base.trim()}` };
-    // Rounding to even pixels must never take a crop under 1280x720.
-    const width = Math.max(MIN_CROP.width, evenFloor(full.width / zoom));
-    const crop = { width, height: Math.max(MIN_CROP.height, evenFloor((width * 9) / 16)) };
-    zoom = Math.round((full.width / crop.width) * 100) / 100;
+    // A multiple of 32 wide keeps the crop exactly 16:9 in even pixels, and never under 1280x720.
+    const width = Math.max(MIN_CROP.width, Math.floor(full.width / wanted / 32) * 32);
+    const crop = { width, height: (width * 9) / 16 };
+    const zoom = Math.round((full.width / crop.width) * 100) / 100;
     if (zoom < shot.zoom) notes.push(`${shot.label}: zoom capped at ${zoom}x (asked ${shot.zoom}x) so the crop keeps ${MIN_CROP.width}x${MIN_CROP.height} real pixels.`);
-    return { shot, zoom, crop, prompt: `${shot.camera} ${base.trim()}` };
-  });
+    plans.push({ shot, zoom, crop, frame: shot.name, prompt: `${shot.camera} ${base.trim()}` });
+  }
   return { plans, notes };
 }
-
-const evenFloor = (n: number) => Math.floor(n / 2) * 2;
 
 /** The ffmpeg filter that cuts a crop of this size around focus, kept inside the frame, then scales it down to 1280x720. */
 export function cropFilter(crop: Size, [fx, fy]: [number, number]): string {

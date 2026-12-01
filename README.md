@@ -18,7 +18,7 @@ Drafts: tbc/mischief-1, image to video only. It needs a start image and a prompt
 16:9 clips of 3 or 5 seconds at 480p or 720p, 16 fps, no audio, for $0.005 to $0.01 a second.
 By default turn one motion prompt into three shots: wide (the image as it is), medium (1.8x crop)
 and close-up (3x crop) around a focus point, each crop keeping at least 1280x720 real pixels (no
-upscaling; cap the zoom or push the camera in from the full frame when the image is too small),
+upscaling; cap the zoom, or push the camera in from the previous shot's frame when the image is too small),
 with a camera line in front of the prompt. mischief keeps the first frame's framing, so a crop is
 what makes the shots differ. Make a few takes of each, save each job id before polling, and let
 the user star one.
@@ -76,7 +76,7 @@ The spend guard ($5 question, $20 hard stop) counts one command at a time, not a
 
 mischief keeps the framing of the start image, so a prompt that says "close-up" over a wide picture mostly stays wide. The default therefore gives each shot its own start frame: the wide shot uses the image as it is, the medium and close-up are 1.8x and 3x crops around `--focus`, and each prompt starts with a camera line ("Medium shot on the subject; the camera tracks alongside"). The starred take's own frame goes to Seedance, so a close-up draft gets a close-up final.
 
-Crops never upscale. Each one keeps at least 1280x720 real pixels, so the 720p final is as sharp as the wide one. That needs a big source: a 3x close-up wants an image about 3840 wide (a 4K render from the image model). On a smaller image the zoom is capped, and when the cap leaves a shot too close to the wide one, that shot starts from the full frame and the prompt asks the camera to push in instead. The draft command prints the real crop size of every shot.
+Crops never upscale. Each one keeps at least 1280x720 real pixels, so the 720p final is as sharp as the wide one. That needs a big source: a 3x close-up wants an image about 3840 wide (a 4K render from the image model). On a smaller image the zoom is capped, and when the cap leaves a shot too close to the one before it, that shot starts from that shot's frame and the prompt asks the camera to push in instead. The draft command prints the real crop size of every shot. Crops are written only after you approve the spend, each under a new name (`start-close.jpg`, then `start-close-2.jpg`), so drafting again with another `--focus` never changes the frame an earlier take started from.
 
 Sessions live in `runs/<name>/` (git ignores it): the start frame, the crops, every take, the final and `session.json`. If a run is cut off, the job ids are already saved: `final` resumes its job on the next run, and `draft --resume` finishes open takes.
 

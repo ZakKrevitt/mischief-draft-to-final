@@ -10,7 +10,7 @@ Drafts: tbc/mischief-1, image to video only. It needs a start image and a prompt
 16:9 clips of 3 or 5 seconds at 480p or 720p, 16 fps, no audio, for $0.005 to $0.01 a second.
 By default turn one motion prompt into three shots: wide (the image as it is), medium (1.8x crop)
 and close-up (3x crop) around a focus point, each crop keeping at least 1280x720 real pixels (no
-upscaling; cap the zoom or push the camera in from the full frame when the image is too small),
+upscaling; cap the zoom, or push the camera in from the previous shot's frame when the image is too small),
 with a camera line in front of the prompt. mischief keeps the first frame's framing, so a crop is
 what makes the shots differ. Make a few takes of each, save each job id before polling, and let
 the user star one.

@@ -16,8 +16,9 @@ A two-model workflow on OpenRouter's video API: cheap draft takes in tbc/mischie
 
 ## Shots
 
-- One prompt becomes wide (zoom 1, the session image), medium (1.8x) and close-up (3x), cropped 16:9 around `--focus` and saved as `start-medium.jpg` and `start-close.jpg` in the session. Each take records `shot` and `image`; `finishTake` and the viewer use `take.image`, so the final starts from the starred take's own frame.
-- Never upscale a crop. A crop keeps at least 1280x720 real pixels, the 720p final's frame (`MIN_CROP`). The zoom is capped at `min(width, height x 16/9) / 1280`. Below 1.3x a crop is not a different shot, so that shot falls back to the full frame with a push-in camera line (`push` in `SHOTS`). The draft logs the real crop sizes and any cap.
+- One prompt becomes wide (zoom 1, the session image), medium (1.8x) and close-up (3x), cropped 16:9 around `--focus` and saved as `start-medium.jpg` and `start-close.jpg` (with `-2`, `-3` on later runs) in the session. Each take records `shot` and `image`; `finishTake` and the viewer use `take.image`, so the final starts from the starred take's own frame.
+- Never upscale a crop. A crop keeps at least 1280x720 real pixels, the 720p final's frame (`MIN_CROP`). The zoom is capped at `min(width, height x 16/9) / 1280`. A shot whose zoom is under 1.3 times the previous shot's would look the same, so it starts from the previous shot's frame with a push-in camera line (`push` in `SHOTS`). Crop widths are multiples of 32, so crops are exactly 16:9. The draft logs the real crop sizes and any cap.
+- Crops are written after `approve()`, never before, and never overwrite: `start-medium.jpg`, then `start-medium-2.jpg` and so on. A take keeps pointing at the exact frame it was drafted from.
 - Why crops and not only camera words: mischief holds the first frame's framing, so "close-up" in the prompt over a wide frame mostly stays wide.
 
 ## The session state machine
