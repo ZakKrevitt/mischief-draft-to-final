@@ -23,6 +23,7 @@ import {
   type Resolution,
   type VideoJob,
 } from "../mischief.ts";
+import { labelPng } from "./label.ts";
 import {
   DEFAULT_FINAL_MODEL,
   estimateFinalCostUsd,
@@ -264,22 +265,20 @@ export async function compare(session: Session, log: Log, mediaDir = "media"): P
   const left = `Draft, mischief, ${usd(clipCost(draft))}`;
   const right = `Final, ${final.model.replace(/^bytedance\//, "")}, ${usd(clipCost(final))}`;
 
-  const side = (label: string) =>
-    `scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=24,setsar=1,tpad=stop_mode=clone:stop_duration=30` +
-    (label ? `,drawtext=text='${label.replace(/[':\\%]/g, "")}':x=16:y=h-th-16:fontsize=20:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=8` : "");
-  const graph = (labels: boolean) =>
-    `[0:v]${side(labels ? left : "")}[a];[1:v]${side(labels ? right : "")}[b];[a][b]hstack=inputs=2,trim=duration=${Math.max(draft.duration, final.duration)}[v]`;
-
-  const run = (labels: boolean) =>
-    execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-i", join(dir, draft.file!), "-i", join(dir, final.file!),
-      "-filter_complex", graph(labels), "-map", "[v]", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4]);
-  try {
-    run(true);
-  } catch {
-    // Some ffmpeg builds lack drawtext (no fontconfig). The costs are still in the log and README.
-    log("ffmpeg has no drawtext here, so the labels are left off the video.");
-    run(false);
-  }
+  // Labels are PNGs drawn by label.ts and laid on with overlay, so they work on ffmpeg
+  // builds without drawtext (Homebrew's default has none).
+  const leftPng = join(dir, "label-draft.png");
+  const rightPng = join(dir, "label-final.png");
+  await writeFile(leftPng, labelPng(left, 2));
+  await writeFile(rightPng, labelPng(right, 2));
+  const side =
+    "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=24,setsar=1,tpad=stop_mode=clone:stop_duration=30";
+  const graph =
+    `[0:v]${side}[a0];[1:v]${side}[b0];[a0][2:v]overlay=12:H-h-12[a];[b0][3:v]overlay=12:H-h-12[b];` +
+    `[a][b]hstack=inputs=2,trim=duration=${Math.max(draft.duration, final.duration)}[v]`;
+  execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-i", join(dir, draft.file!), "-i", join(dir, final.file!),
+    "-i", leftPng, "-i", rightPng,
+    "-filter_complex", graph, "-map", "[v]", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4]);
   execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-i", mp4, "-vf",
     "fps=10,scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=sierra2_4a",
     "-loop", "0", gif]);

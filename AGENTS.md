@@ -145,3 +145,4 @@ Request body `submitFinal` sends:
 
 - Takes finish in parallel and each saves the whole session, so `saveSession` writes each save to its own temp file before the rename. One shared temp name made concurrent renames fail.
 - mischief is 16 fps, Seedance 24 fps. `compare` resamples both to 24 fps and holds the last frame of the shorter clip.
+- Homebrew ffmpeg has no drawtext, so `compare` draws its cost labels as PNGs (`src/app/label.ts`, a 5x7 bitmap font) and lays them on with `overlay`.

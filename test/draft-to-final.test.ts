@@ -248,3 +248,12 @@ test("viewer lists sessions, stars a take and refuses paths outside runs/", asyn
     server.close();
   }
 });
+
+test("labelPng draws a valid PNG sized to the text", async () => {
+  const { labelPng } = await import("../src/app/label.ts");
+  const png = labelPng("Final, $0.76", 2, 8);
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const view = new DataView(png.buffer, png.byteOffset);
+  assert.equal(view.getUint32(16), 12 * 12 - 2 + 16); // 12 glyphs of 6 columns at scale 2, minus the last gap, plus padding
+  assert.equal(view.getUint32(20), 7 * 2 + 16);
+});
