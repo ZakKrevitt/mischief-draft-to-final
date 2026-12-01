@@ -133,25 +133,32 @@ export function star(session: Session, n: number): Session {
   return session;
 }
 
-/** Real cost where reported, the estimate otherwise. */
-export const clipCost = (c: Clip): number => c.costUsd ?? c.estimatedCostUsd ?? 0;
+/** Real cost where reported, the estimate otherwise; null when neither is known (a model with no price on file). */
+export const clipCost = (c: Clip): number | null => c.costUsd ?? c.estimatedCostUsd ?? null;
 
 /**
  * What a clip has cost or may have cost: the real cost once completed, the estimate
  * while submitted or when a failure may have been billed, nothing when it was not.
+ * null when it may have cost money but no cost is known.
  */
-export function spentUsd(c: Clip): number {
+export function spentUsd(c: Clip): number | null {
   if (c.state === "completed") return clipCost(c);
-  if (c.state === "submitted") return c.estimatedCostUsd ?? 0;
-  return c.billing === "may_be_billed" ? c.estimatedCostUsd ?? 0 : 0;
+  if (c.state === "submitted") return c.estimatedCostUsd ?? null;
+  return c.billing === "may_be_billed" ? c.estimatedCostUsd ?? null : 0;
 }
 
-/** Drafts, every final (including earlier ones replaced with --again), and the sum. */
+/** Adds costs. One unknown cost makes the sum unknown, so a total never looks cheaper than it was. */
+function sum(costs: (number | null)[]): number | null {
+  if (costs.some((c) => c === null)) return null;
+  return round((costs as number[]).reduce((a, c) => a + c, 0));
+}
+
+/** Drafts, every final (including earlier ones replaced with --again), and the sum. null means unknown. */
 export function totals(session: Session) {
-  const drafts = session.takes.reduce((sum, t) => sum + spentUsd(t), 0);
+  const drafts = sum(session.takes.map(spentUsd));
   const finals = [...(session.pastFinals ?? []), ...(session.final ? [session.final] : [])];
-  const final = finals.reduce((sum, f) => sum + spentUsd(f), 0);
-  return { draftsUsd: round(drafts), finalUsd: round(final), totalUsd: round(drafts + final) };
+  const final = sum(finals.map(spentUsd));
+  return { draftsUsd: drafts, finalUsd: final, totalUsd: sum([drafts, final]) };
 }
 
 export const round = (usd: number) => Math.round(usd * 10_000) / 10_000;

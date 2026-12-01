@@ -61,7 +61,7 @@ export interface DraftOptions {
   client?: ClientOptions;
 }
 
-const usd = (n: number | null | undefined) => (n === null || n === undefined ? "unknown" : `$${n.toFixed(n < 0.1 ? 3 : 2)}`);
+const usd = (n: number | null | undefined) => (n === null || n === undefined ? "cost unknown" : `$${n.toFixed(n < 0.1 ? 3 : 2)}`);
 
 /** Runs prompts x takes mischief drafts, 3 at a time. */
 export async function draftTakes(session: Session, opts: DraftOptions): Promise<Take[]> {
