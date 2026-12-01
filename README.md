@@ -62,7 +62,7 @@ npm run compare -- riviera  # media/riviera-draft-vs-final.gif and .mp4
 | `npm run sessions` | Lists sessions with their totals | nothing |
 | `npm run view` | The viewer on http://localhost:4173. It never calls OpenRouter, so nothing on the page spends money | nothing |
 
-The spend guard ($5 question, $20 hard stop) counts one command at a time, not a session or a day. Every final asks first and is held to the same $20 stop; a model with no price on file needs `--max-usd`.
+The spend guard ($5 question, $20 hard stop) counts one command at a time, not a session or a day. Every final asks first and is held to the same $20 stop; a model with no price on file needs `--max-usd`. That cap is the kit's own: it limits what the kit budgets and counts, not what OpenRouter bills, because the video API has no max-price field.
 
 Sessions live in `runs/<name>/` (git ignores it): the start frame, every take, the final and `session.json`. If a run is cut off, the job ids are already saved: `final` resumes its job on the next run, and `draft --resume` finishes open takes.
 
