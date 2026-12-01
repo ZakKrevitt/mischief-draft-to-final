@@ -1,0 +1,27 @@
+{
+  "name": "mischief-draft-to-final",
+  "version": "0.1.0",
+  "description": "Draft takes in tbc/mischief-1, finish the starred one in Seedance with the same start frame and prompt",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "draft": "tsx src/app/cli.ts draft",
+    "star": "tsx src/app/cli.ts star",
+    "final": "tsx src/app/cli.ts final",
+    "compare": "tsx src/app/cli.ts compare",
+    "sessions": "tsx src/app/cli.ts sessions",
+    "view": "tsx src/app/viewer.ts",
+    "test-run": "tsx scripts/test-run.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "check-keys": "bash scripts/check-keys.sh",
+    "prepare": "git config core.hooksPath .githooks || true"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
