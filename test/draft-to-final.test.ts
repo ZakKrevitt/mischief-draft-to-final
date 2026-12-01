@@ -317,3 +317,80 @@ test("a draft whose submit may have been billed is counted at its estimate", asy
   assert.equal(session.takes.filter((t) => t.billing === "may_be_billed").length, 1);
   assert.equal(sessions.totals(session).draftsUsd, 0.075);
 });
+
+test("shots keep every crop at 1280x720 real pixels or more", async () => {
+  const { planShots, maxZoom } = await import("../src/app/shots.ts");
+  // A 4K image from the image model: all three shots crop for real.
+  const big = planShots({ width: 5504, height: 3072 }, "the car drives");
+  assert.deepEqual(big.plans.map((p) => [p.shot.name, p.zoom, p.crop.width, p.crop.height]), [
+    ["wide", 1, 5461, 3071],
+    ["medium", 1.8, 3032, 1704],
+    ["close", 3, 1820, 1022],
+  ]);
+  assert.deepEqual(big.notes, []);
+  assert.match(big.plans[2]!.prompt, /^Close-up on the subject.*the car drives$/);
+  // 2K: the close-up is capped so it keeps 1280 wide.
+  const mid = planShots({ width: 2752, height: 1536 }, "x");
+  assert.equal(mid.plans[2]!.zoom, 2.13);
+  assert.ok(mid.plans.every((p) => p.crop.width >= 1280 && p.crop.height >= 720));
+  assert.match(mid.notes[0]!, /Close-up: zoom capped/);
+  // 1K: too small to crop at all, so medium and close-up push in from the full frame instead of upscaling.
+  const small = planShots({ width: 1376, height: 768 }, "x");
+  assert.ok(maxZoom({ width: 1376, height: 768 }) < 1.1);
+  assert.deepEqual(small.plans.map((p) => p.zoom), [1, 1, 1]);
+  assert.match(small.plans[1]!.prompt, /pushes in from the wide view to a medium shot/);
+  assert.equal(small.notes.length, 2);
+});
+
+test("one prompt drafts wide, medium and close-up takes, and the final starts from the starred crop", async (t) => {
+  if (!hasFfmpeg) return t.skip("ffmpeg not installed");
+  const big = join(tmp, "big.jpg");
+  execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=3840x2160", "-frames:v", "1", big]);
+  const calls = fakeOpenRouter();
+  const session = await sessions.createSession(big, "shots");
+  const lines: string[] = [];
+  await commands.draftTakes(session, { prompts: ["the car drives"], takes: 2, shots: { focus: [0.5, 0.82] }, duration: 5, resolution: "480p", confirm: yes, log: (l) => lines.push(l), client: fast });
+  assert.deepEqual(session.takes.map((x) => [x.n, x.shot, x.image]), [
+    [1, "wide", "start.jpg"], [2, "wide", "start.jpg"],
+    [3, "medium", "start-medium.jpg"], [4, "medium", "start-medium.jpg"],
+    [5, "close", "start-close.jpg"], [6, "close", "start-close.jpg"],
+  ]);
+  const dir = join(process.env.MISCHIEF_RUNS_DIR!, "shots");
+  for (const f of ["start-medium.jpg", "start-close.jpg"]) {
+    assert.equal(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", join(dir, f)]).toString().trim(), "1280,720");
+  }
+  assert.ok(lines.some((l) => l === "Close-up: 3x crop, 1280x720 real pixels"));
+  // Each shot sends its own frame and camera line.
+  const submits = calls.filter((c) => c.method === "POST");
+  const frames = new Set(submits.map((c) => JSON.stringify(c.body).length));
+  assert.equal(submits.length, 6);
+  assert.ok(frames.size >= 3);
+  assert.match(submits.find((c) => JSON.stringify(c.body).includes("Close-up"))!.body.prompt, /^Close-up on the subject/);
+  // The final for a close-up take sends the close-up crop, not the wide image.
+  sessions.star(session, 5);
+  const before = calls.length;
+  await commands.finishTake(session, { confirm: yes, log: quiet, client: fast });
+  const finalBody = calls.slice(before).find((c) => c.method === "POST")!.body;
+  const crop = readFileSync(join(dir, "start-close.jpg")).toString("base64");
+  assert.equal(finalBody.frame_images[0].image_url.url, `data:image/jpeg;base64,${crop}`);
+  assert.match(finalBody.prompt, /^Close-up on the subject/);
+});
+
+test("shots need exactly one prompt", async () => {
+  fakeOpenRouter();
+  const session = await sessions.createSession(IMAGE, "shots-two");
+  await assert.rejects(
+    commands.draftTakes(session, { prompts: ["a", "b"], takes: 1, shots: { focus: [0.5, 0.5] }, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast }),
+    /one --prompt, or --shots none/,
+  );
+});
+
+test("a capped crop never rounds below 1280x720", async () => {
+  const { planShots } = await import("../src/app/shots.ts");
+  for (const [w, h] of [[3840, 2144], [3840, 2160], [2752, 1536], [1999, 1125], [4000, 3000]] as const) {
+    for (const p of planShots({ width: w, height: h }, "x").plans) {
+      assert.ok(p.crop.width >= 1280 && p.crop.height >= 720, `${w}x${h} ${p.shot.name} ${p.crop.width}x${p.crop.height}`);
+      assert.ok(p.crop.width <= Math.min(w, (h * 16) / 9) && p.crop.height <= h);
+    }
+  }
+});

@@ -104,9 +104,13 @@ function el(tag, attrs = {}, ...kids) {
   return node;
 }
 
-function clip(s, c, label) {
+// Matches SHOTS in shots.ts.
+const SHOT_LABELS = { wide: "Wide", medium: "Medium", close: "Close-up" };
+const takeName = (t) => "Take " + t.n + (t.shot ? ", " + SHOT_LABELS[t.shot] : "");
+
+function clip(s, c, label, poster = c.image || s.image) {
   if (c.state === "completed") {
-    return el("video", { src: file(s, c.file), poster: file(s, s.image), preload: "metadata", autoplay: true, loop: true, muted: true, playsinline: true, "aria-label": label });
+    return el("video", { src: file(s, c.file), poster: file(s, poster), preload: "metadata", autoplay: true, loop: true, muted: true, playsinline: true, "aria-label": label });
   }
   if (c.state === "failed") return el("div", { class: "frame error" }, "Failed: " + (c.error || "no reason given"));
   return el("div", { class: "frame" }, "Generating. This page updates when it is done.");
@@ -167,9 +171,9 @@ function render() {
     const draft = s.takes.find((t) => t.n === final.fromTake);
     parts.push(el("h2", {}, "Draft and final"));
     parts.push(el("div", { class: "compare" },
-      el("figure", {}, clip(s, draft, "Draft take " + draft.n),
-        el("figcaption", {}, el("span", {}, "Draft, take " + draft.n + ", mischief"), el("span", { class: "muted num" }, usd(cost(draft)) + ", " + secs(draft.wallTimeS)))),
-      el("figure", {}, clip(s, final, "Final"),
+      el("figure", {}, clip(s, draft, "Draft, " + takeName(draft)),
+        el("figcaption", {}, el("span", {}, "Draft, " + takeName(draft).toLowerCase() + ", mischief"), el("span", { class: "muted num" }, usd(cost(draft)) + ", " + secs(draft.wallTimeS)))),
+      el("figure", {}, clip(s, final, "Final", draft.image || s.image),
         el("figcaption", {}, el("span", {}, "Final, " + final.model.replace(/^bytedance\//, "")), el("span", { class: "muted num" }, usd(cost(final)) + ", " + secs(final.wallTimeS))))));
     parts.push(el("p", { class: "prompt muted" }, "Prompt: " + final.prompt));
   } else {
@@ -180,9 +184,9 @@ function render() {
   parts.push(el("div", { class: "takes" }, s.takes.map((t) => {
     const starred = s.starred === t.n;
     return el("article", { class: "take" + (starred ? " starred" : "") },
-      clip(s, t, "Take " + t.n),
+      clip(s, t, takeName(t)),
       el("div", { class: "meta" },
-        el("span", {}, "Take " + t.n),
+        el("span", {}, takeName(t)),
         el("span", { class: "muted num" }, t.state === "completed" ? usd(cost(t)) + ", " + secs(t.wallTimeS) : "")),
       el("p", { title: t.prompt }, t.prompt),
       el("button", {

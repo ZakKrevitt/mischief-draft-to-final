@@ -15,6 +15,7 @@
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
+import type { ShotName } from "./shots.ts";
 
 export type ClipState = "submitted" | "completed" | "failed";
 
@@ -40,6 +41,10 @@ export interface Clip {
 export interface Take extends Clip {
   n: number;
   seed?: number;
+  /** Which shot this take is (wide, medium, close) when drafted with shots. */
+  shot?: ShotName;
+  /** Its own start frame in the session folder (a crop for medium and close). Defaults to the session image. */
+  image?: string;
 }
 
 export interface Final extends Clip {
