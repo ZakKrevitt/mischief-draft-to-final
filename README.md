@@ -24,7 +24,7 @@ what makes the shots differ. Make a few takes of each, save each job id before p
 the user star one.
 Final: send the starred take's own start frame (frame_images, first_frame) and its exact prompt to
 bytedance/seedance-2.0 at 16:9, 720p, 5 s. Seedance bills width x height x 24 x seconds / 1024
-video tokens at $0.000007 each, so 720p for 5 s is about $0.76. Ask before every final.
+video tokens at $0.000007 each, so 720p for 5 s is about $0.76.
 The API is async: POST /api/v1/videos, poll the polling_url until completed, then download
 /api/v1/videos/{id}/content?index=0 straight away (outputs expire after 24 hours).
 Read the key from OPENROUTER_API_KEY in .env and never hardcode it.
@@ -51,7 +51,7 @@ npm run draft -- samples/riviera.jpg --focus 0.46,0.85 --prompt "the convertible
 # 2. Pick: open the viewer, watch the takes, press Star on the best one
 npm run view                # http://localhost:4173
 
-# 3. Finish: same start frame, same prompt, Seedance 2.0 at 720p, about $0.76 (it asks first)
+# 3. Finish: same start frame, same prompt, Seedance 2.0 at 720p, about $0.76
 npm run final -- riviera
 npm run compare -- riviera  # media/riviera-draft-vs-final.gif and .mp4
 ```
@@ -65,18 +65,16 @@ npm run compare -- riviera  # media/riviera-draft-vs-final.gif and .mp4
 | `npm run draft -- --session <name> --prompt "..."` | More takes on an existing session | same |
 | `npm run draft -- --session <name> --resume` | Finishes takes an interrupted run left behind, without paying again | nothing |
 | `npm run star -- <session> <take>` | Stars a take (the viewer does the same) | nothing |
-| `npm run final -- <session>` | Sends the starred take to Seedance after a yes. `--model`, `--duration 4` to `15`, `--resolution 480p`, `720p` or `1080p`, `--no-audio`, `--yes` to skip the question, `--again` for a second final (earlier finals stay counted), `--max-usd` for a model with no price on file | about $0.76 at the defaults |
+| `npm run final -- <session>` | Sends the starred take to Seedance. `--model`, `--duration 4` to `15`, `--resolution 480p`, `720p` or `1080p`, `--no-audio`, `--again` for a second final (earlier finals stay counted) | about $0.76 at the defaults |
 | `npm run compare -- <session>` | Writes the draft and final side by side, labelled with both costs, to `media/` | nothing |
 | `npm run sessions` | Lists sessions with their totals | nothing |
 | `npm run view` | The viewer on http://localhost:4173. It never calls OpenRouter, so nothing on the page spends money | nothing |
-
-The spend guard ($5 question, $20 hard stop) counts one command at a time, not a session or a day. Every final asks first and is held to the same $20 stop; a model with no price on file needs `--max-usd`. That cap is the kit's own: it limits what the kit budgets and counts, not what OpenRouter bills, because the video API has no max-price field.
 
 ## Shots
 
 mischief keeps the framing of the start image, so a prompt that says "close-up" over a wide picture mostly stays wide. The default therefore gives each shot its own start frame: the wide shot uses the image as it is, the medium and close-up are 1.8x and 3x crops around `--focus`, and each prompt starts with a camera line ("Medium shot on the subject; the camera tracks alongside"). The starred take's own frame goes to Seedance, so a close-up draft gets a close-up final.
 
-Crops never upscale. Each one keeps at least 1280x720 real pixels, so the 720p final is as sharp as the wide one. That needs a big source: a 3x close-up wants an image about 3840 wide (a 4K render from the image model). On a smaller image the zoom is capped, and when the cap leaves a shot too close to the one before it, that shot starts from that shot's frame and the prompt asks the camera to push in instead. The draft command prints the real crop size of every shot. Crops are written only after you approve the spend, each under a new name (`start-close.jpg`, then `start-close-2.jpg`), so drafting again with another `--focus` never changes the frame an earlier take started from.
+Crops never upscale. Each one keeps at least 1280x720 real pixels, so the 720p final is as sharp as the wide one. That needs a big source: a 3x close-up wants an image about 3840 wide (a 4K render from the image model). On a smaller image the zoom is capped, and when the cap leaves a shot too close to the one before it, that shot starts from that shot's frame and the prompt asks the camera to push in instead. The draft command prints the real crop size of every shot. Each crop is written under a new name (`start-close.jpg`, then `start-close-2.jpg`), so drafting again with another `--focus` never changes the frame an earlier take started from.
 
 Sessions live in `runs/<name>/` (git ignores it): the start frame, the crops, every take, the final and `session.json`. If a run is cut off, the job ids are already saved: `final` resumes its job on the next run, and `draft --resume` finishes open takes.
 

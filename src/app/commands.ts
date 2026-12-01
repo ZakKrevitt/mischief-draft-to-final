@@ -10,8 +10,8 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  billingOutcome,
   createBatchGuard,
-  createBudget,
   resumableJob,
   download,
   estimateCostUsd,
@@ -44,7 +44,6 @@ import {
   type Take,
 } from "./session.ts";
 
-export type Confirm = (question: string) => Promise<boolean>;
 export type Log = (line: string) => void;
 
 export interface DraftOptions {
@@ -58,25 +57,23 @@ export interface DraftOptions {
   shots?: { focus: [number, number] };
   duration: Duration;
   resolution: Resolution;
-  confirm: Confirm;
   log: Log;
   client?: ClientOptions;
 }
 
 const usd = (n: number | null | undefined) => (n === null || n === undefined ? "unknown" : `$${n.toFixed(n < 0.1 ? 3 : 2)}`);
 
-/** Runs prompts x takes mischief drafts, 3 at a time, inside the spend guard. */
+/** Runs prompts x takes mischief drafts, 3 at a time. */
 export async function draftTakes(session: Session, opts: DraftOptions): Promise<Take[]> {
   const prompts = opts.prompts.map((p) => p.trim()).filter(Boolean);
   if (prompts.length === 0) throw new Error("mischief needs a motion prompt. Pass --prompt \"slow push in, leaves drifting\".");
   if (!Number.isInteger(opts.takes) || opts.takes < 1) throw new Error("--takes must be a whole number, 1 or more.");
   if (opts.shots && prompts.length !== 1) throw new Error("Shots expand one prompt into wide, medium and close-up. Pass one --prompt, or --shots none to use several.");
 
-  // What to draft: one variant per shot (its own start frame and camera line), or each prompt as given.
   const dir = sessionDir(session.name);
   // What to draft: one variant per shot (its own start frame and camera line), or each prompt as given.
-  // Crops are planned here but written only after the spend is approved, each under a new name,
-  // so a declined run or a second run with another --focus never changes the frame of an earlier take.
+  // Each crop is written under a new name, so a second run with another --focus never changes
+  // the frame of an earlier take.
   let variants: { prompt: string; image: string; shot?: ShotName }[] = prompts.map((prompt) => ({ prompt, image: session.image }));
   const crops: { file: string; crop: Size }[] = [];
   if (opts.shots) {
@@ -98,8 +95,6 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
 
   const each = estimateCostUsd(opts.duration, opts.resolution);
   const count = variants.length * opts.takes;
-  const budget = createBudget({ confirm: (planned) => opts.confirm(`Planned drafts cost about $${planned}. Go ahead?`) });
-  const batch = await budget.approve(each * count);
   for (const c of crops) cropStart(join(dir, session.image), join(dir, c.file), c.crop, opts.shots!.focus);
   const guard = createBatchGuard();
   opts.log(`${count} draft take${count === 1 ? "" : "s"} in ${MISCHIEF_MODEL}, ${opts.duration} s at ${opts.resolution}, about ${usd(each * count)}`);
@@ -129,7 +124,6 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
       skipped.push(take);
       return take;
     }
-    const hold = budget.reserve(each, batch);
     const started = Date.now();
     try {
       const job = await submit({ image: join(dir, take.image ?? session.image), prompt: take.prompt, duration: opts.duration, resolution: opts.resolution, seed: take.seed }, opts.client);
@@ -138,12 +132,11 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
       session.takes.push(take);
       await saveSession(session);
       await finishClip(session, take, job, `take-${pad(take.n)}.mp4`, started, opts.client);
-      hold.settle(take.costUsd ?? null);
       guard.succeeded();
       opts.log(`take ${take.n}: ${usd(clipCost(take))}, ${take.wallTimeS} s  ${take.prompt}`);
     } catch (err) {
       // The client knows what may have been billed: a 4xx is free, a 5xx or a poll error may not be.
-      take.billing = hold.fail(err);
+      take.billing = billingOutcome(err);
       if (!session.takes.includes(take)) session.takes.push(take);
       if (resumableJob(err)) {
         // The job exists; polling or the download broke. Keep it submitted so --resume finishes it for free.
@@ -159,7 +152,6 @@ export async function draftTakes(session: Session, opts: DraftOptions): Promise<
     }
     return take;
   });
-  batch.close();
   session.takes.sort((a, b) => a.n - b.n);
   await saveSession(session);
   if (skipped.length) opts.log(`${skipped.length} take${skipped.length === 1 ? " was" : "s were"} not submitted.`);
@@ -191,14 +183,11 @@ export interface FinalOptions {
   audio?: boolean;
   /** Make a new final even if one is done, or after a failure that may have been charged. */
   again?: boolean;
-  /** Spending cap for a model not in the price table, whose cost cannot be estimated. */
-  maxUsd?: number;
-  confirm: Confirm;
   log: Log;
   client?: ClientOptions;
 }
 
-/** Sends the starred take's start frame and prompt to Seedance. One paid call, after a yes. */
+/** Sends the starred take's start frame and prompt to Seedance. One paid call. */
 export async function finishTake(session: Session, opts: FinalOptions): Promise<Final> {
   // An interrupted final resumes its job instead of paying twice.
   if (session.final?.state === "submitted" && session.final.jobId && session.final.pollingUrl) {
@@ -229,25 +218,10 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   const image = join(sessionDir(session.name), take.image ?? session.image);
   validateFinal({ image, prompt: take.prompt, model, duration, resolution });
 
-  const known = estimateFinalCostUsd(model, duration, resolution);
-  if (known === null && opts.maxUsd === undefined) {
-    throw new Error(`${model} is not in the price table, so its cost is unknown. Pass --max-usd <amount> to cap it, or use a model listed in src/app/seedance.ts.`);
-  }
-  if (opts.maxUsd !== undefined && !(opts.maxUsd > 0)) throw new Error("--max-usd must be a positive amount.");
-  // Budget against the estimate, or the cap when the model has no price.
-  const estimate = known ?? opts.maxUsd!;
-  // The same spend guard as the drafts: the $20 hard stop applies before anything is asked or sent.
-  // Its $5 question is covered by the explicit question below, which names the cost.
-  const budget = createBudget({ confirm: () => true });
-  const batch = await budget.approve(estimate);
-  const earlier = session.final?.state === "failed" && session.final.billing === "may_be_billed" ? " The last attempt may already have been charged." : "";
-  const question = `Send take ${n} to ${model}, ${duration} s at ${resolution}, ${known === null ? `up to ${usd(estimate)} (no price on file)` : `about ${usd(estimate)}`}?${earlier}`;
+  // Null for a model not in the price table: its cost shows once OpenRouter reports it.
+  const estimate = estimateFinalCostUsd(model, duration, resolution);
+  opts.log(`Sending take ${n} to ${model}, ${duration} s at ${resolution}, ${estimate === null ? "no price on file" : `about ${usd(estimate)}`}.`);
   opts.log(`prompt: ${take.prompt}`);
-  if (!(await opts.confirm(question))) {
-    batch.close();
-    throw new Error("Cancelled. Nothing was sent.");
-  }
-  const hold = budget.reserve(estimate, batch);
   // Keep earlier finals, so --again never drops a cost from the totals.
   if (session.final) (session.pastFinals ??= []).push(session.final);
   const file = session.pastFinals?.length ? `final-${session.pastFinals.length + 1}.mp4` : "final.mp4";
@@ -260,7 +234,6 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
     duration,
     resolution,
     audio: opts.audio,
-    // For a model with no price this is the --max-usd cap: an upper bound, so totals never undercount.
     estimatedCostUsd: estimate,
     at: new Date().toISOString(),
   };
@@ -271,9 +244,8 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   } catch (err) {
     final.state = "failed";
     final.error = (err as Error).message;
-    final.billing = hold.fail(err);
+    final.billing = billingOutcome(err);
     session.final = final;
-    batch.close();
     await saveSession(session);
     throw err;
   }
@@ -284,18 +256,15 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   opts.log(`Submitted job ${job.id}. Seedance usually takes a few minutes.`);
   try {
     await finishClip(session, final, job, file, started, { timeoutMs: 20 * 60_000, ...opts.client });
-    hold.settle(final.costUsd ?? null);
   } catch (err) {
     // A poll or download error leaves the job submitted so the next run resumes it; a failed job is final.
     if (!resumableJob(err)) {
       final.state = "failed";
       final.error = (err as Error).message;
-      final.billing = hold.fail(err);
+      final.billing = billingOutcome(err);
       await saveSession(session);
     }
     throw err;
-  } finally {
-    batch.close();
   }
   return final;
 }

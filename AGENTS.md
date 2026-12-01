@@ -18,7 +18,7 @@ A two-model workflow on OpenRouter's video API: cheap draft takes in tbc/mischie
 
 - One prompt becomes wide (zoom 1, the session image), medium (1.8x) and close-up (3x), cropped 16:9 around `--focus` and saved as `start-medium.jpg` and `start-close.jpg` (with `-2`, `-3` on later runs) in the session. Each take records `shot` and `image`; `finishTake` and the viewer use `take.image`, so the final starts from the starred take's own frame.
 - Never upscale a crop. A crop keeps at least 1280x720 real pixels, the 720p final's frame (`MIN_CROP`). The zoom is capped at `min(width, height x 16/9) / 1280`. A shot whose zoom is under 1.3 times the previous shot's would look the same, so it starts from the previous shot's frame with a push-in camera line (`push` in `SHOTS`). Crop widths are multiples of 32, so crops are exactly 16:9. The draft logs the real crop sizes and any cap.
-- Crops are written after `approve()`, never before, and never overwrite: `start-medium.jpg`, then `start-medium-2.jpg` and so on. A take keeps pointing at the exact frame it was drafted from.
+- Crops never overwrite: `start-medium.jpg`, then `start-medium-2.jpg` and so on. A take keeps pointing at the exact frame it was drafted from.
 - Why crops and not only camera words: mischief holds the first frame's framing, so "close-up" in the prompt over a wide frame mostly stays wide.
 
 ## The session state machine
@@ -130,22 +130,22 @@ Request body `submitFinal` sends:
 - In a batch, use `createBatchGuard()`: call `guard.succeeded()` after each clip, and stop the batch when `guard.failed(err)` returns true. It stops on any `shouldStopBatch` error; after 3 submits in a row that failed with a 5xx, a network error or a 429 (an outage or a rate-limit storm); and after 5 submit failures in the batch that may have been billed (5xx or network), so an on-and-off outage stops too. Other free failures (a 400, or a job that ended `failed`) neither count nor reset the run. With 3 clips in flight, expect up to 5 failed submits before the stop takes effect.
 - Validate duration and resolution before submitting (`validateRequest`). The API would reject them anyway, but a local error is clearer.
 - Show cost and wall time for every run. Use `usage.cost` when present, the price table otherwise.
-- Kits that run many clips use `createBudget` (confirm above $5, hard stop at $20) and `mapWithConcurrency` with a limit of 3. Call `const batch = await approve(plannedTotal)` once before the batch, `reserve(estimate, batch)` before each submit, then `settle(cost)` when the clip finishes, and `batch.close()` when the batch ends (also when it stops early). `approve()` commits the whole batch at once, so overlapping batches are counted together and an approved clip is never refused later. `reserve()` without an approval refuses to cross the confirm line.
-- When a clip fails, check `resumableJob(err)` first. If it returns a job, keep the hold open, call `resume(job)`, then `settle(result.costUsd)`. Call `fail(err)` only when there is nothing to resume; `fail()` closes the hold, so a later `settle()` is ignored. Once confirmed, the session is not asked again below the hard stop. The budget counts one process only, so the hard stop does not add up across reruns.
-- `fail(err)` follows OpenRouter's billing rules (`billingOutcome(err)`): a 4xx on submit, an error before submit, or a job that ended `failed`, `cancelled` or `expired` releases the hold. A 5xx or network error on submit (the job may have started), a poll timeout or error, or a download error after completion keeps it. A failed job can still be charged in rare cases (moderation), so check https://openrouter.ai/activity before assuming a retry is free.
+- Run batches with `mapWithConcurrency(items, 3, fn)`: at most 3 clips in flight.
+- When a clip fails, check `resumableJob(err)` first. If it returns a job, call `resume(job)` instead of submitting again; resuming never pays twice.
+- `billingOutcome(err)` follows OpenRouter's billing rules: a 4xx on submit, an error before submit, or a job that ended `failed`, `cancelled` or `expired` is `not_billed`. A 5xx or network error on submit (the job may have started), a poll timeout or error, or a download error after completion is `may_be_billed`. Use it to count failed clips in the run's cost total and to word error messages. A failed job can still be charged in rare cases (moderation), so check https://openrouter.ai/activity before assuming a retry is free.
 - The key comes from `OPENROUTER_API_KEY` in `.env`. The client sends it only to openrouter.ai and its https subdomains (regional hosts), never to signed storage URLs. If a host refuses it, polls fall back to `/api/v1/videos/{id}` and downloads to `/api/v1/videos/{id}/content`, then the signed `urls[0]`.
 - Always send a prompt. The client refuses a request without one, because the API returns 400.
 - Do not promise reproducible clips from a seed. To keep a take, keep the MP4.
 - Download within 24 hours of completion, or keep the bytes yourself.
 - Any image shape works as input, but mischief center-crops it to 16:9, so frame the subject in the middle. For a vertical or square result, generate 16:9 and crop afterwards with ffmpeg; mischief cannot output portrait.
 - No start image yet? Make a still with a cheap image model first, then animate it.
-- The final is one paid call of about $0.76: always ask first (`confirm`), and show the model, length, resolution and estimate in the question. `--yes` is the only way past it.
+- The final is one paid call of about $0.76. Log the model, length, resolution and estimate before sending it.
 - Send the draft's start frame and its exact prompt. Do not rewrite the prompt between draft and final, or the comparison stops meaning anything.
 - Save the job id before polling, so a crash or Ctrl-C can be resumed instead of paid for again.
 
 ## Extending
 
-- Put kit code in `src/app/`. The viewer never calls OpenRouter; keep paid actions in the CLI, behind a confirmation.
+- Put kit code in `src/app/`. The viewer never calls OpenRouter; keep paid actions in the CLI.
 - To add a final model, add it to `SEEDANCE_MODELS` with its durations, resolutions and per-token rates from `GET /api/v1/videos/models`. A model not in the table still works, with the cost shown as unknown until the job reports it.
 - Run `npm test` (offline, fetch is faked, about 2 s) and `npm run typecheck` before pushing.
 

@@ -1,8 +1,8 @@
 /**
  * The draft half of the demo, on a sample image:
  *
- *   npm run test-run -- --yes                       first image in samples/, the prompt in samples/<name>.txt, 2 takes per shot
- *   npm run test-run -- samples/other.png --takes 3 --yes
+ *   npm run test-run                                first image in samples/, the prompt in samples/<name>.txt, 2 takes per shot
+ *   npm run test-run -- samples/other.png --takes 3
  *
  * samples/<name>.txt holds the motion prompt, and optionally a "focus: x,y" line for
  * the medium and close-up crops. One prompt makes wide, medium and close-up shots;
@@ -15,7 +15,6 @@ import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { parseArgs } from "node:util";
-import { estimateCostUsd } from "../src/mischief.ts";
 import { draftTakes } from "../src/app/commands.ts";
 import { parseFocus } from "../src/app/shots.ts";
 import { createSession, totals } from "../src/app/session.ts";
@@ -24,7 +23,7 @@ if (existsSync(".env")) process.loadEnvFile(".env");
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { takes: { type: "string", default: "2" }, yes: { type: "boolean", default: false } },
+  options: { takes: { type: "string", default: "2" } },
 });
 
 const image = positionals[0] ?? (await firstSample());
@@ -34,14 +33,7 @@ const lines = (await readFile(promptFile, "utf8")).split("\n").map((l) => l.trim
 const focusLine = lines.find((l) => /^focus:/i.test(l));
 const prompts = lines.filter((l) => l !== focusLine);
 const shots = prompts.length === 1 ? { focus: parseFocus(focusLine?.replace(/^focus:/i, "") ?? "0.5,0.5") } : undefined;
-const variants = shots ? 3 : prompts.length;
 const takes = Number(values.takes);
-const planned = Math.round(variants * takes * estimateCostUsd(5, "480p") * 1000) / 1000;
-
-if (!values.yes) {
-  console.log(`This makes ${variants * takes} draft takes${shots ? " (wide, medium and close-up)" : ""} of ${image} for about $${planned}. Run again with --yes to go ahead.`);
-  process.exit(0);
-}
 
 const session = await createSession(image);
 await draftTakes(session, {
@@ -50,7 +42,6 @@ await draftTakes(session, {
   ...(shots ? { shots } : {}),
   duration: 5,
   resolution: "480p",
-  confirm: async () => true,
   log: (l) => console.log(l),
 });
 console.log(`\nDrafts $${totals(session).draftsUsd}. Next: npm run view, star a take, then npm run final -- ${session.name}`);

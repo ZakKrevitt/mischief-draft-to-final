@@ -19,7 +19,6 @@ const viewer = await import("../src/app/viewer.ts");
 const IMAGE = join(tmp, "orchard.png");
 const fast = { apiKey: "test-key", pollIntervalMs: 1 };
 const quiet = () => {};
-const yes = async () => true;
 let hasFfmpeg = false;
 
 before(() => {
@@ -66,7 +65,7 @@ function fakeOpenRouter(opts: { failSubmit?: (body: any) => number | undefined; 
 async function draftedSession(name: string, prompts = ["slow push in", "pan left"], takes = 2) {
   fakeOpenRouter();
   const session = await sessions.createSession(IMAGE, name);
-  await commands.draftTakes(session, { prompts, takes, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast });
+  await commands.draftTakes(session, { prompts, takes, duration: 5, resolution: "480p", log: quiet, client: fast });
   return session;
 }
 
@@ -110,7 +109,7 @@ test("draftTakes makes prompts x takes clips and records each cost", async () =>
 test("a rejected draft is marked failed and never resubmitted", async () => {
   const calls = fakeOpenRouter({ failSubmit: () => 400 });
   const session = await sessions.createSession(IMAGE, "rejected");
-  await commands.draftTakes(session, { prompts: ["x"], takes: 1, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast });
+  await commands.draftTakes(session, { prompts: ["x"], takes: 1, duration: 5, resolution: "480p", log: quiet, client: fast });
   assert.equal(calls.filter((c) => c.method === "POST").length, 1);
   assert.equal(session.takes[0]!.state, "failed");
   assert.match(session.takes[0]!.error!, /prompt is required/);
@@ -120,7 +119,7 @@ test("a rejected draft is marked failed and never resubmitted", async () => {
 test("a bad key stops the batch after the first refusals", async () => {
   const calls = fakeOpenRouter({ failSubmit: () => 401 });
   const session = await sessions.createSession(IMAGE, "bad-key");
-  const takes = await commands.draftTakes(session, { prompts: ["x"], takes: 6, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast });
+  const takes = await commands.draftTakes(session, { prompts: ["x"], takes: 6, duration: 5, resolution: "480p", log: quiet, client: fast });
   const posts = calls.filter((c) => c.method === "POST").length;
   assert.ok(posts <= 3, `expected at most 3 submits, got ${posts}`);
   assert.equal(takes.length, posts);
@@ -130,7 +129,7 @@ test("a take whose download breaks stays resumable and is finished without a new
   let downloads = 0;
   const calls = fakeOpenRouter({ video: () => { if (downloads++ < 6) throw new Error("socket hang up"); return new Uint8Array([1]); } });
   const session = await sessions.createSession(IMAGE, "resumable");
-  await commands.draftTakes(session, { prompts: ["x"], takes: 1, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: { ...fast, retryBaseMs: 1 } });
+  await commands.draftTakes(session, { prompts: ["x"], takes: 1, duration: 5, resolution: "480p", log: quiet, client: { ...fast, retryBaseMs: 1 } });
   const take = session.takes[0]!;
   assert.equal(take.state, "submitted", "the download outage should leave the take resumable");
   assert.equal(take.state, "submitted");
@@ -143,25 +142,23 @@ test("a take whose download breaks stays resumable and is finished without a new
 
 test("drafts need a prompt", async () => {
   const session = await sessions.createSession(IMAGE, "no-prompt");
-  await assert.rejects(commands.draftTakes(session, { prompts: [" "], takes: 1, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast }), /motion prompt/);
+  await assert.rejects(commands.draftTakes(session, { prompts: [" "], takes: 1, duration: 5, resolution: "480p", log: quiet, client: fast }), /motion prompt/);
 });
 
-test("the final needs a star, and a no sends nothing", async () => {
+test("the final needs a star", async () => {
   const session = await draftedSession("final-gate");
-  await assert.rejects(commands.finishTake(session, { confirm: yes, log: quiet, client: fast }), /Star a take first/);
-  sessions.star(session, 3);
   const calls = fakeOpenRouter();
-  await assert.rejects(commands.finishTake(session, { confirm: async () => false, log: quiet, client: fast }), /Nothing was sent/);
+  await assert.rejects(commands.finishTake(session, { log: quiet, client: fast }), /Star a take first/);
   assert.equal(calls.length, 0);
 });
 
 test("the final sends the starred take's start frame and prompt to Seedance", async () => {
   const session = await draftedSession("final-run");
   sessions.star(session, 3);
-  let asked = "";
+  const lines: string[] = [];
   const calls = fakeOpenRouter();
-  const final = await commands.finishTake(session, { confirm: async (q) => ((asked = q), true), log: quiet, client: fast });
-  assert.match(asked, /take 3 to bytedance\/seedance-2.0, 5 s at 720p, about \$0.76/);
+  const final = await commands.finishTake(session, { log: (l) => lines.push(l), client: fast });
+  assert.match(lines.join("\n"), /take 3 to bytedance\/seedance-2.0, 5 s at 720p, about \$0.76/);
   const post = calls.find((c) => c.method === "POST")!;
   assert.equal(post.body.model, "bytedance/seedance-2.0");
   assert.equal(post.body.prompt, session.takes[2]!.prompt);
@@ -170,7 +167,7 @@ test("the final sends the starred take's start frame and prompt to Seedance", as
   assert.equal(final.costUsd, 0.756);
   assert.equal(final.fromTake, 3);
   assert.equal(sessions.totals(session).totalUsd, 0.856);
-  await assert.rejects(commands.finishTake(session, { confirm: yes, log: quiet, client: fast }), /--again/);
+  await assert.rejects(commands.finishTake(session, { log: quiet, client: fast }), /--again/);
 });
 
 test("an interrupted final resumes its job instead of paying again", async () => {
@@ -181,7 +178,7 @@ test("an interrupted final resumes its job instead of paying again", async () =>
     jobId: "job-77", pollingUrl: "/api/v1/videos/job-77", estimatedCostUsd: 0.756, at: new Date().toISOString(),
   };
   const calls = fakeOpenRouter();
-  const final = await commands.finishTake(session, { confirm: async () => assert.fail("must not ask again"), log: quiet, client: fast });
+  const final = await commands.finishTake(session, { log: quiet, client: fast });
   assert.equal(calls.filter((c) => c.method === "POST").length, 0);
   assert.equal(final.state, "completed");
   assert.equal(final.file, "final.mp4");
@@ -199,9 +196,9 @@ test("compare writes a labelled side-by-side clip and GIF", async (t) => {
   let downloads = 0;
   fakeOpenRouter({ video: () => (downloads++ < 1 ? draftClip : finalClip) });
   const session = await sessions.createSession(IMAGE, "compare");
-  await commands.draftTakes(session, { prompts: ["push in"], takes: 1, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast });
+  await commands.draftTakes(session, { prompts: ["push in"], takes: 1, duration: 5, resolution: "480p", log: quiet, client: fast });
   sessions.star(session, 1);
-  await commands.finishTake(session, { confirm: yes, log: quiet, client: fast });
+  await commands.finishTake(session, { log: quiet, client: fast });
   const media = join(tmp, "media");
   const { mp4, gif } = await commands.compare(session, quiet, media);
   const probe = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", mp4]).toString().trim();
@@ -268,16 +265,14 @@ test("a final whose submit may have been billed stays counted and needs --again"
   const session = await draftedSession("final-5xx");
   sessions.star(session, 1);
   fakeOpenRouter({ failSubmit: (b) => (b.model.startsWith("bytedance/") ? 503 : undefined) });
-  await assert.rejects(commands.finishTake(session, { confirm: yes, log: quiet, client: fast }), /503/);
+  await assert.rejects(commands.finishTake(session, { log: quiet, client: fast }), /503/);
   assert.equal(session.final!.state, "failed");
   assert.equal(session.final!.billing, "may_be_billed");
   assert.equal(sessions.totals(session).finalUsd, 0.756);
   const calls = fakeOpenRouter();
-  await assert.rejects(commands.finishTake(session, { confirm: yes, log: quiet, client: fast }), /may have been charged.*--again/);
+  await assert.rejects(commands.finishTake(session, { log: quiet, client: fast }), /may have been charged.*--again/);
   assert.equal(calls.length, 0);
-  let asked = "";
-  await commands.finishTake(session, { again: true, confirm: async (q) => ((asked = q), true), log: quiet, client: fast });
-  assert.match(asked, /may already have been charged/);
+  await commands.finishTake(session, { again: true, log: quiet, client: fast });
   assert.equal(session.pastFinals!.length, 1);
   assert.equal(session.final!.file, "final-2.mp4");
   assert.equal(sessions.totals(session).finalUsd, 1.512);
@@ -287,33 +282,32 @@ test("a refused final submit is free to retry", async () => {
   const session = await draftedSession("final-4xx");
   sessions.star(session, 1);
   fakeOpenRouter({ failSubmit: (b) => (b.model.startsWith("bytedance/") ? 400 : undefined) });
-  await assert.rejects(commands.finishTake(session, { confirm: yes, log: quiet, client: fast }), /400/);
+  await assert.rejects(commands.finishTake(session, { log: quiet, client: fast }), /400/);
   assert.equal(session.final!.billing, "not_billed");
   assert.equal(sessions.totals(session).finalUsd, 0);
   fakeOpenRouter();
-  const final = await commands.finishTake(session, { confirm: yes, log: quiet, client: fast });
+  const final = await commands.finishTake(session, { log: quiet, client: fast });
   assert.equal(final.state, "completed");
 });
 
-test("the final is held to the $20 hard stop and an unpriced model needs --max-usd", async () => {
-  const session = await draftedSession("final-cap");
+test("a model with no price on file runs and records the reported cost", async () => {
+  const session = await draftedSession("final-unpriced");
   sessions.star(session, 1);
-  const calls = fakeOpenRouter();
-  const model = "bytedance/seedance-9-ultra";
-  await assert.rejects(commands.finishTake(session, { model, confirm: yes, log: quiet, client: fast }), /--max-usd/);
-  await assert.rejects(commands.finishTake(session, { model, maxUsd: 25, confirm: yes, log: quiet, client: fast }), /hard stop/);
-  assert.equal(calls.length, 0);
-  let asked = "";
-  await commands.finishTake(session, { model, maxUsd: 3, confirm: async (q) => ((asked = q), true), log: quiet, client: fast });
-  assert.match(asked, /up to \$3\.00 \(no price on file\)/);
+  const lines: string[] = [];
+  const calls = fakeOpenRouter({ cost: (m) => (m.startsWith("tbc/") ? 0.025 : 1.25) });
+  const final = await commands.finishTake(session, { model: "bytedance/seedance-9-ultra", log: (l) => lines.push(l), client: fast });
+  assert.match(lines.join("\n"), /no price on file/);
   assert.equal(calls.filter((c) => c.method === "POST").length, 1);
+  assert.equal(final.estimatedCostUsd, null);
+  assert.equal(final.costUsd, 1.25);
+  assert.equal(sessions.totals(session).finalUsd, 1.25);
 });
 
 test("a draft whose submit may have been billed is counted at its estimate", async () => {
   let posts = 0;
   fakeOpenRouter({ failSubmit: () => (++posts === 2 ? 503 : undefined) });
   const session = await sessions.createSession(IMAGE, "draft-5xx");
-  await commands.draftTakes(session, { prompts: ["x"], takes: 3, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast });
+  await commands.draftTakes(session, { prompts: ["x"], takes: 3, duration: 5, resolution: "480p", log: quiet, client: fast });
   assert.equal(session.takes.filter((t) => t.billing === "may_be_billed").length, 1);
   assert.equal(sessions.totals(session).draftsUsd, 0.075);
 });
@@ -355,7 +349,7 @@ test("one prompt drafts wide, medium and close-up takes, and the final starts fr
   const calls = fakeOpenRouter();
   const session = await sessions.createSession(big, "shots");
   const lines: string[] = [];
-  await commands.draftTakes(session, { prompts: ["the car drives"], takes: 2, shots: { focus: [0.5, 0.82] }, duration: 5, resolution: "480p", confirm: yes, log: (l) => lines.push(l), client: fast });
+  await commands.draftTakes(session, { prompts: ["the car drives"], takes: 2, shots: { focus: [0.5, 0.82] }, duration: 5, resolution: "480p", log: (l) => lines.push(l), client: fast });
   assert.deepEqual(session.takes.map((x) => [x.n, x.shot, x.image]), [
     [1, "wide", "start.jpg"], [2, "wide", "start.jpg"],
     [3, "medium", "start-medium.jpg"], [4, "medium", "start-medium.jpg"],
@@ -375,7 +369,7 @@ test("one prompt drafts wide, medium and close-up takes, and the final starts fr
   // The final for a close-up take sends the close-up crop, not the wide image.
   sessions.star(session, 5);
   const before = calls.length;
-  await commands.finishTake(session, { confirm: yes, log: quiet, client: fast });
+  await commands.finishTake(session, { log: quiet, client: fast });
   const finalBody = calls.slice(before).find((c) => c.method === "POST")!.body;
   const crop = readFileSync(join(dir, "start-close.jpg")).toString("base64");
   assert.equal(finalBody.frame_images[0].image_url.url, `data:image/jpeg;base64,${crop}`);
@@ -386,7 +380,7 @@ test("shots need exactly one prompt", async () => {
   fakeOpenRouter();
   const session = await sessions.createSession(IMAGE, "shots-two");
   await assert.rejects(
-    commands.draftTakes(session, { prompts: ["a", "b"], takes: 1, shots: { focus: [0.5, 0.5] }, duration: 5, resolution: "480p", confirm: yes, log: quiet, client: fast }),
+    commands.draftTakes(session, { prompts: ["a", "b"], takes: 1, shots: { focus: [0.5, 0.5] }, duration: 5, resolution: "480p", log: quiet, client: fast }),
     /one --prompt, or --shots none/,
   );
 });
@@ -402,23 +396,17 @@ test("a capped crop never rounds below 1280x720", async () => {
   }
 });
 
-test("a second shots run, or a declined one, never changes the frame of an earlier take", async (t) => {
+test("a second shots run never changes the frame of an earlier take", async (t) => {
   if (!hasFfmpeg) return t.skip("ffmpeg not installed");
   const big = join(tmp, "big2.jpg");
   execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=3840x2160", "-frames:v", "1", big]);
   const calls = fakeOpenRouter();
   const session = await sessions.createSession(big, "shots-again");
   const dir = join(process.env.MISCHIEF_RUNS_DIR!, "shots-again");
-  const run = (focus: [number, number], confirm = yes) =>
-    commands.draftTakes(session, { prompts: ["x"], takes: 1, shots: { focus }, duration: 5, resolution: "480p", confirm, log: quiet, client: fast });
+  const run = (focus: [number, number]) =>
+    commands.draftTakes(session, { prompts: ["x"], takes: 1, shots: { focus }, duration: 5, resolution: "480p", log: quiet, client: fast });
   await run([0.1, 0.1]);
   const first = readFileSync(join(dir, "start-close.jpg"));
-  // A declined run spends nothing and writes no crop.
-  const submits = calls.filter((c) => c.method === "POST").length;
-  const budgetConfirm = async () => false;
-  await assert.rejects(commands.draftTakes(session, { prompts: ["x"], takes: 200, shots: { focus: [0.9, 0.9] }, duration: 5, resolution: "480p", confirm: budgetConfirm, log: quiet, client: fast }));
-  assert.equal(calls.filter((c) => c.method === "POST").length, submits);
-  assert.equal(existsSync(join(dir, "start-close-2.jpg")), false);
   // A second run with another focus gets its own files; the first close-up take still points at the first crop.
   await run([0.9, 0.9]);
   assert.deepEqual(session.takes.map((x) => x.image), ["start.jpg", "start-medium.jpg", "start-close.jpg", "start.jpg", "start-medium-2.jpg", "start-close-2.jpg"]);
@@ -426,7 +414,7 @@ test("a second shots run, or a declined one, never changes the frame of an earli
   assert.notDeepEqual(readFileSync(join(dir, "start-close-2.jpg")), first);
   sessions.star(session, 3);
   const before = calls.length;
-  await commands.finishTake(session, { confirm: yes, log: quiet, client: fast });
+  await commands.finishTake(session, { log: quiet, client: fast });
   const body = calls.slice(before).find((c) => c.method === "POST")!.body;
   assert.equal(body.frame_images[0].image_url.url, `data:image/jpeg;base64,${first.toString("base64")}`);
 });
