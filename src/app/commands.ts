@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  MischiefError,
   billingOutcome,
   createBatchGuard,
   resumableJob,
@@ -167,7 +168,7 @@ export async function resumeTakes(session: Session, log: Log, client?: ClientOpt
       log(`take ${take.n}: resumed, ${usd(clipCost(take))}`);
     } catch (err) {
       take.error = (err as Error).message;
-      if (!resumableJob(err)) take.state = "failed";
+      if (!resumableJob(err)) markFailed(take, err);
       await saveSession(session);
       log(`take ${take.n} ${take.state === "failed" ? "failed" : "is still not finished"}: ${take.error}`);
     }
@@ -259,14 +260,24 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   } catch (err) {
     // A poll or download error leaves the job submitted so the next run resumes it; a failed job is final.
     if (!resumableJob(err)) {
-      final.state = "failed";
       final.error = (err as Error).message;
-      final.billing = billingOutcome(err);
+      markFailed(final, err);
       await saveSession(session);
     }
     throw err;
   }
   return final;
+}
+
+/**
+ * Marks a clip failed with what it may have cost. A job that completed and then lost its
+ * output (expired) was billed: keep the cost OpenRouter reported, so totals are not short.
+ */
+function markFailed(clip: Clip, err: unknown) {
+  clip.state = "failed";
+  clip.billing = billingOutcome(err);
+  const cost = err instanceof MischiefError && err.job?.status === "completed" ? err.job.usage?.cost : undefined;
+  if (typeof cost === "number") clip.costUsd = cost;
 }
 
 /** Polls, downloads straight away (the URLs expire after 24 h), and records cost and time. */

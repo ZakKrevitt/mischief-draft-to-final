@@ -142,6 +142,26 @@ test("a take whose download breaks stays resumable and is finished without a new
   assert.equal(take.state, "completed");
 });
 
+test("a resumed take whose output expired fails and keeps the cost OpenRouter reported", async () => {
+  let downloads = 0;
+  fakeOpenRouter({ video: () => { if (downloads++ < 6) throw new Error("socket hang up"); return new Uint8Array([1]); } });
+  const session = await sessions.createSession(IMAGE, "expired");
+  await commands.draftTakes(session, { prompts: ["x"], takes: 1, duration: 5, resolution: "480p", log: quiet, client: { ...fast, retryBaseMs: 1 } });
+  const take = session.takes[0]!;
+  assert.equal(take.state, "submitted");
+  const inner = globalThis.fetch;
+  // The job finished a day ago: the poll says completed with a cost, and its output has expired.
+  globalThis.fetch = (async (input: URL, init?: RequestInit) => {
+    const res = await inner(input, init);
+    if (String(input).includes("/content")) return res;
+    return Response.json({ ...(await res.json()), status: "completed", usage: { cost: 0.03 }, expires_at: 1 });
+  }) as typeof fetch;
+  await commands.resumeTakes(session, quiet, fast);
+  assert.equal(take.state, "failed");
+  assert.equal(take.billing, "may_be_billed");
+  assert.equal(sessions.spentUsd(take), 0.03, "the reported cost, not the estimate or nothing");
+});
+
 test("drafts need a prompt", async () => {
   const session = await sessions.createSession(IMAGE, "no-prompt");
   await assert.rejects(commands.draftTakes(session, { prompts: [" "], takes: 1, duration: 5, resolution: "480p", log: quiet, client: fast }), /motion prompt/);

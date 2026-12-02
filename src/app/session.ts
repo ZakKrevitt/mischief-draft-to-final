@@ -144,7 +144,7 @@ export const clipCost = (c: Clip): number | null => c.costUsd ?? c.estimatedCost
 export function spentUsd(c: Clip): number | null {
   if (c.state === "completed") return clipCost(c);
   if (c.state === "submitted") return c.estimatedCostUsd ?? null;
-  return c.billing === "may_be_billed" ? c.estimatedCostUsd ?? null : 0;
+  return c.billing === "may_be_billed" ? c.costUsd ?? c.estimatedCostUsd ?? null : 0;
 }
 
 /** Adds costs. One unknown cost makes the sum unknown, so a total never looks cheaper than it was. */
