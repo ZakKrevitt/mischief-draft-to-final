@@ -194,7 +194,16 @@ export async function finishTake(session: Session, opts: FinalOptions): Promise<
   if (session.final?.state === "submitted" && session.final.jobId && session.final.pollingUrl) {
     opts.log(`Resuming the final already submitted (job ${session.final.jobId}).`);
     const file = session.pastFinals?.length ? `final-${session.pastFinals.length + 1}.mp4` : "final.mp4";
-    await finishClip(session, session.final, jobFrom(session.final), file, Date.now(), { timeoutMs: 20 * 60_000, ...opts.client });
+    try {
+      await finishClip(session, session.final, jobFrom(session.final), file, Date.now(), { timeoutMs: 20 * 60_000, ...opts.client });
+    } catch (err) {
+      if (!resumableJob(err)) {
+        session.final.error = (err as Error).message;
+        markFailed(session.final, err);
+        await saveSession(session);
+      }
+      throw err;
+    }
     return session.final;
   }
   if (session.final?.state === "completed" && !opts.again) {

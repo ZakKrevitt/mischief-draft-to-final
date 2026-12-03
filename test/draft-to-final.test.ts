@@ -453,3 +453,19 @@ test("a second shots run never changes the frame of an earlier take", async (t) 
   const body = calls.slice(before).find((c) => c.method === "POST")!.body;
   assert.equal(body.frame_images[0].image_url.url, `data:image/jpeg;base64,${first.toString("base64")}`);
 });
+
+
+test("a resumed final records terminal failure instead of remaining submitted forever", async () => {
+  for (const state of ["failed", "cancelled", "expired", "completed"] as const) {
+    const session = await draftedSession(`final-dead-${state}`);
+    session.final = { state: "submitted", fromTake: 1, prompt: "push", model: "bytedance/seedance-2.0", duration: 5, resolution: "720p", estimatedCostUsd: 0.756, at: new Date().toISOString(), jobId: "old-final", pollingUrl: "/api/v1/videos/old-final" };
+    await sessions.saveSession(session);
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      assert.notEqual(init?.method, "POST");
+      return Response.json({ id: "old-final", status: state, polling_url: "/api/v1/videos/old-final", usage: { cost: 0.7 }, ...(state === "completed" ? { expires_at: 1 } : {}) });
+    }) as typeof fetch;
+    await assert.rejects(commands.finishTake(session, { log: quiet, client: fast }));
+    assert.equal((await sessions.loadSession(session.name)).final?.state, "failed");
+    if (state === "completed") assert.equal(sessions.spentUsd(session.final), 0.7);
+  }
+});
