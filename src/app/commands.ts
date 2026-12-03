@@ -293,7 +293,12 @@ function markFailed(clip: Clip, err: unknown) {
 async function finishClip(session: Session, clip: Clip, job: VideoJob, file: string, started: number, client?: ClientOptions) {
   const done = await poll(job, client);
   const video = await download(done, client);
-  await writeFile(join(sessionDir(session.name), file), video);
+  try {
+    await writeFile(join(sessionDir(session.name), file), video);
+  } catch (err) {
+    // The provider result still exists. Repair local storage, then download this same paid job.
+    throw new MischiefError(`Could not save the downloaded clip: ${(err as Error).message}`, undefined, undefined, done, "download", { cause: err });
+  }
   clip.state = "completed";
   clip.file = file;
   clip.costUsd = typeof done.usage?.cost === "number" ? done.usage.cost : null;

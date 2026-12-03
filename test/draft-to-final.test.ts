@@ -2,7 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -468,4 +468,21 @@ test("a resumed final records terminal failure instead of remaining submitted fo
     assert.equal((await sessions.loadSession(session.name)).final?.state, "failed");
     if (state === "completed") assert.equal(sessions.spentUsd(session.final), 0.7);
   }
+});
+
+
+test("a local final write failure keeps the paid job resumable", async () => {
+  const session = await draftedSession("final-local-write");
+  session.final = { state: "submitted", fromTake: 1, prompt: "push", model: "bytedance/seedance-2.0", duration: 5, resolution: "720p", estimatedCostUsd: 0.756, at: new Date().toISOString(), jobId: "paid-final", pollingUrl: "/api/v1/videos/paid-final" };
+  await sessions.saveSession(session);
+  const output = join(sessions.sessionDir(session.name), "final.mp4");
+  mkdirSync(output); // deterministic local persistence failure, after the download succeeds
+  const calls = fakeOpenRouter();
+  await assert.rejects(commands.finishTake(session, { log: quiet, client: fast }), /Could not save/);
+  assert.equal(session.final.state, "submitted");
+  assert.equal((await sessions.loadSession(session.name)).final?.jobId, "paid-final");
+  rmSync(output, { recursive: true });
+  await commands.finishTake(session, { log: quiet, client: fast });
+  assert.equal(session.final.state, "completed");
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
 });
